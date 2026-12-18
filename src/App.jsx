@@ -1,0 +1,1499 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import './App.css'
+import heroImage from './assets/hero.png'
+
+const seedProducts = [
+  { id: 1, sku: 'MILK-500', name: 'Fresh Milk 500ml', category: 'Beverages', price: 85, cost: 62, stock: 5, barcode: 'MILK-500' },
+  { id: 2, sku: 'SODA-500', name: 'Soda 500ml', category: 'Beverages', price: 100, cost: 72, stock: 3, barcode: 'SODA-500' },
+  { id: 3, sku: 'BREAD-1', name: 'Fresh Bread', category: 'Groceries', price: 65, cost: 48, stock: 3, barcode: 'BREAD-1' },
+  { id: 4, sku: 'COF-RST', name: 'Roasted Coffee', category: 'Beverages', price: 450, cost: 310, stock: 1, barcode: 'COF-RST' },
+  { id: 5, name: 'Chocolate Bar', category: 'Snacks', price: 120, cost: 82, stock: 32, barcode: '616100000005' },
+  { id: 6, sku: 'BAN-1KG', name: 'Banana 1kg', category: 'Groceries', price: 95, cost: 70, stock: 1, barcode: 'BAN-1KG' },
+  { id: 7, name: 'Potato Crisps', category: 'Snacks', price: 150, cost: 105, stock: 15, barcode: '616100000007' },
+  { id: 8, sku: 'RICE-2KG', name: 'White Rice 2kg', category: 'Groceries', price: 380, cost: 310, stock: 0, barcode: 'RICE-2KG' },
+  { id: 9, sku: 'OIL-1L', name: 'Cooking Oil 1L', category: 'Groceries', price: 320, cost: 260, stock: 0, barcode: 'OIL-1L' },
+  { id: 10, sku: 'SUG-1KG', name: 'Sugar 1kg', category: 'Groceries', price: 180, cost: 145, stock: 1, barcode: 'SUG-1KG' },
+  { id: 11, name: 'Biscuits', category: 'Snacks', price: 110, cost: 78, stock: 26, barcode: '616100000011' },
+  { id: 12, sku: 'HW-STD', name: 'Hand Wash', category: 'Personal care', price: 210, cost: 155, stock: 0, barcode: 'HW-STD' },
+  { id: 13, sku: 'MAIZE-2KG', name: 'Maize Flour 2kg', category: 'Groceries', price: 145, cost: 115, stock: 1, barcode: 'MAIZE-2KG' },
+]
+
+const nav = [
+  ['sales', '▦', 'Sales'], ['dashboard', '⌁', 'Dashboard'], ['orders', '≡', 'Orders'],
+  ['products', '◈', 'Products'], ['inventory', '▥', 'Inventory'], ['customers', '♙', 'Customers'],
+  ['finance', 'KSh', 'Finance'], ['employees', '◎', 'Employees'], ['branches', '⌂', 'Branches'], ['reports', '▥', 'Reports'], ['ai', '✦', 'Tajiri AI'],
+]
+
+const tenderTypes = ['Cash', 'M-Pesa', 'Card', 'Split']
+const themeOptions = [
+  ['slate', 'Slate & Cyan'], ['sand', 'Warm Sand'], ['sage', 'Muted Sage'],
+  ['emerald', 'Emerald'], ['midnight', 'Midnight'], ['ivory', 'Ivory'],
+  ['ocean', 'Ocean'], ['violet', 'Violet'], ['rose', 'Rose'],
+  ['amber', 'Amber'], ['graphite', 'Graphite'], ['forest', 'Forest'],
+  ['berry', 'Berry'], ['sky', 'Sky'], ['mint', 'Mint'],
+]
+const sellingModes = [
+  { id: 'retail', label: 'Retail & Mini-Mart', profile: 'Standard SKU Cart', setup: 'Ready to use' },
+  { id: 'pharmacy', label: 'Pharmacy & Hardware', profile: 'Catalog with stock controls', setup: 'Ready to use' },
+  { id: 'restaurant', label: 'Restaurant & Cafe', profile: 'Table / Ticket Cart', setup: 'Kitchen printer setup pending' },
+  { id: 'weight', label: 'Weight & Wholesale', profile: 'Kg / L quantity entry', setup: 'Scale integration pending' },
+  { id: 'service', label: 'Service & Bookings', profile: 'Service cart', setup: 'Booking calendar setup pending' },
+  { id: 'custom', label: 'Custom Cart', profile: 'Ad-hoc item sales', setup: 'Catalog optional' },
+]
+const defaultPosSettings = {
+  hideProductsByDefault: true,
+  clearSearchAfterAdd: true,
+  autoFocusSearch: true,
+  sellingMode: 'retail',
+  weightUnit: 'kg',
+  showStock: true,
+  lowStockAlerts: true,
+  lowStockThreshold: 3,
+  taxInclusive: false,
+  maxDiscountPercent: 100,
+  quickDiscounts: [5, 10, 15],
+  enabledTenders: ['Cash', 'M-Pesa', 'Card', 'Split'],
+}
+const normalizePosSettings = value => {
+  const saved = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+  const sellingMode = sellingModes.some(mode => mode.id === saved.sellingMode) ? saved.sellingMode : defaultPosSettings.sellingMode
+  const weightUnit = ['kg', 'L'].includes(saved.weightUnit) ? saved.weightUnit : defaultPosSettings.weightUnit
+  const enabledTenders = Array.isArray(saved.enabledTenders) ? saved.enabledTenders.filter(method => tenderTypes.includes(method)) : tenderTypes
+  const quickDiscounts = Array.isArray(saved.quickDiscounts) ? saved.quickDiscounts.map(Number).filter(percent => Number.isFinite(percent) && percent >= 1 && percent <= 100).slice(0, 3) : defaultPosSettings.quickDiscounts
+  return {
+    ...defaultPosSettings,
+    ...saved,
+    sellingMode,
+    weightUnit,
+    lowStockThreshold: Number.isFinite(Number(saved.lowStockThreshold)) ? Math.max(0, Number(saved.lowStockThreshold)) : defaultPosSettings.lowStockThreshold,
+    maxDiscountPercent: Number.isFinite(Number(saved.maxDiscountPercent)) ? Math.max(0, Math.min(100, Number(saved.maxDiscountPercent))) : defaultPosSettings.maxDiscountPercent,
+    quickDiscounts: quickDiscounts.length === 3 ? quickDiscounts : [...defaultPosSettings.quickDiscounts],
+    enabledTenders: enabledTenders.length ? enabledTenders : ['Cash'],
+    showStock: saved.showStock !== false,
+    lowStockAlerts: saved.lowStockAlerts !== false,
+    taxInclusive: saved.taxInclusive === true,
+  }
+}
+const money = n => `KSh ${Number(n || 0).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+
+const sha256 = async value => {
+  const bytes = new TextEncoder().encode(value)
+  const digest = await crypto.subtle.digest('SHA-256', bytes)
+  return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('')
+}
+
+const randomId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`
+const readStoredValue = (storage, key, fallback) => {
+  try {
+    const value = storage.getItem(key)
+    return value === null ? fallback : JSON.parse(value)
+  } catch {
+    return fallback
+  }
+}
+
+function App() {
+  const [view, setView] = useState('sales')
+  const [workspaces, setWorkspaces] = useState([])
+  const [catalogProducts, setCatalogProducts] = useState([])
+  const [catalogLoading, setCatalogLoading] = useState(false)
+  const [activeWorkspace, setActiveWorkspace] = useState(() => {
+    const stored = readStoredValue(localStorage, 'tajiri-active-workspace', {})
+    return {
+      projectId: stored.projectId || 'project-default',
+      branchId: stored.branchId || 'branch-nairobi-hq',
+    }
+  })
+  const [workspaceReady, setWorkspaceReady] = useState(false)
+  const [products, setProducts] = useState(seedProducts)
+  const [cart, setCart] = useState([])
+  const [query, setQuery] = useState('')
+  const [searchIndex, setSearchIndex] = useState(0)
+  const [heldByBranch, setHeldByBranch] = useState(() => {
+    const stored = readStoredValue(localStorage, 'tajiri-held-orders-by-branch', null)
+    if (stored && typeof stored === 'object' && !Array.isArray(stored)) return stored
+    const legacy = readStoredValue(localStorage, 'tajiri-held-orders', [])
+    return Array.isArray(legacy) ? { 'branch-nairobi-hq': legacy } : {}
+  })
+  const held = Array.isArray(heldByBranch[activeWorkspace.branchId]) ? heldByBranch[activeWorkspace.branchId] : []
+  const setHeld = update => setHeldByBranch(current => {
+    const previous = Array.isArray(current[activeWorkspace.branchId]) ? current[activeWorkspace.branchId] : []
+    const next = typeof update === 'function' ? update(previous) : update
+    return { ...current, [activeWorkspace.branchId]: next }
+  })
+  const [sales, setSales] = useState([])
+  const [projectSales, setProjectSales] = useState([])
+  const [projectSalesLoading, setProjectSalesLoading] = useState(false)
+  const [currentOrderNumber, setCurrentOrderNumber] = useState(() => Number(localStorage.getItem('tajiri-next-order-number') || 1048))
+  const [savingSale, setSavingSale] = useState(false)
+  const [apiOnline, setApiOnline] = useState(false)
+  const [currentTime, setCurrentTime] = useState(() => new Date())
+  const [discount, setDiscount] = useState(0)
+  const [paymentOpen, setPaymentOpen] = useState(false)
+  const [payment, setPayment] = useState(() => {
+    const stored = readStoredValue(localStorage, `tajiri-pos-settings:${activeWorkspace.branchId}`, readStoredValue(localStorage, 'tajiri-pos-settings', {}))
+    const enabled = Array.isArray(stored?.enabledTenders) ? stored.enabledTenders.filter(method => tenderTypes.includes(method)) : tenderTypes
+    return enabled.includes('Cash') ? 'Cash' : enabled[0] || 'Cash'
+  })
+  const [cashReceived, setCashReceived] = useState('')
+  const [mpesaPhone, setMpesaPhone] = useState('')
+  const [cardReference, setCardReference] = useState('')
+  const [splitCash, setSplitCash] = useState('')
+  const [splitOther, setSplitOther] = useState('')
+  const [splitMethod, setSplitMethod] = useState('M-Pesa')
+  const [modal, setModal] = useState(null)
+  const [toast, setToast] = useState('')
+  const [aiQuestion, setAiQuestion] = useState('')
+  const [aiResponse, setAiResponse] = useState('')
+  const [dark, setDark] = useState(() => localStorage.getItem('tajiri-dark') === 'true')
+  const [theme, setTheme] = useState(() => localStorage.getItem('tajiri-theme') || 'slate')
+  const [businessName, setBusinessName] = useState(() => (readStoredValue(localStorage, 'tajiri-store', {}) || {}).name || 'Tajiri Minimart')
+  const [posSettingsByBranch, setPosSettingsByBranch] = useState(() => {
+    const stored = readStoredValue(localStorage, 'tajiri-pos-settings-by-branch', null)
+    if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
+      return Object.fromEntries(Object.entries(stored).map(([branchId, settings]) => [branchId, normalizePosSettings(settings)]))
+    }
+    const legacy = readStoredValue(localStorage, `tajiri-pos-settings:${activeWorkspace.branchId}`, readStoredValue(localStorage, 'tajiri-pos-settings', {}))
+    return { [activeWorkspace.branchId]: normalizePosSettings(legacy) }
+  })
+  const posSettings = normalizePosSettings(posSettingsByBranch[activeWorkspace.branchId])
+  const setPosSettings = update => setPosSettingsByBranch(current => {
+    const previous = normalizePosSettings(current[activeWorkspace.branchId])
+    const next = typeof update === 'function' ? update(previous) : update
+    return { ...current, [activeWorkspace.branchId]: normalizePosSettings(next) }
+  })
+  const showStock = posSettings.showStock
+  const setShowStock = value => setPosSettings(current => ({ ...current, showStock: value }))
+  const lowStockAlerts = posSettings.lowStockAlerts
+  const setLowStockAlerts = value => setPosSettings(current => ({ ...current, lowStockAlerts: value }))
+  const [settingsTab, setSettingsTab] = useState('register')
+  const [settingsAdminUnlocked, setSettingsAdminUnlocked] = useState(false)
+  const [settingsPin, setSettingsPin] = useState('')
+  const [settingsError, setSettingsError] = useState('')
+  const [workspaceFormType, setWorkspaceFormType] = useState('project')
+  const [workspaceError, setWorkspaceError] = useState('')
+  const [customer, setCustomer] = useState('Walk-in customer')
+  const [employees, setEmployees] = useState(() => {
+    const stored = readStoredValue(localStorage, 'tajiri-employees', null)
+    return Array.isArray(stored) ? stored : [
+      { name: 'John Mwangi', role: 'Cashier', branch: 'Nairobi HQ', status: 'Active' },
+      { name: 'Amina Hassan', role: 'Manager', branch: 'Westlands', status: 'Active' },
+    ]
+  })
+  const [authMode, setAuthMode] = useState('login')
+  const [signupMode, setSignupMode] = useState('retail')
+  const [authReady, setAuthReady] = useState(false)
+  const [session, setSession] = useState(() => readStoredValue(sessionStorage, 'tajiri-session', null))
+  const [locked, setLocked] = useState(false)
+  const [pin, setPin] = useState('')
+  const [authError, setAuthError] = useState('')
+  const [users, setUsers] = useState(() => {
+    const stored = readStoredValue(localStorage, 'tajiri-users', [])
+    return Array.isArray(stored) ? stored : []
+  })
+  const [failedAttempts, setFailedAttempts] = useState(() => Number(localStorage.getItem('tajiri-failed-attempts') || 0))
+  const [lockoutUntil, setLockoutUntil] = useState(() => Number(localStorage.getItem('tajiri-lockout-until') || 0))
+  const [overridePin, setOverridePin] = useState('')
+  const [overrideAction, setOverrideAction] = useState(null)
+  const [deviceId] = useState(() => localStorage.getItem('tajiri-device-id') || (() => { const id = `POS-${randomId().slice(0,8).toUpperCase()}`; localStorage.setItem('tajiri-device-id', id); return id })())
+
+  const logEvent = (event, metadata = {}) => {
+    const sequence = Number(localStorage.getItem('tajiri-audit-sequence') || 0) + 1
+    localStorage.setItem('tajiri-audit-sequence', String(sequence))
+    const entry = {
+      sequence, event_id: randomId(), timestamp: new Date().toISOString(), event,
+      eat_timestamp: new Intl.DateTimeFormat('en-KE', { timeZone: 'Africa/Nairobi', dateStyle: 'medium', timeStyle: 'long' }).format(new Date()),
+      user_id: session?.user_id || 'anonymous', actor: session?.actor || 'unknown', initials: session?.actor || 'UNKNOWN',
+      register: 'POS-01', device_id: localStorage.getItem('tajiri-device-id') || 'POS-01', branch: 'Nairobi HQ',
+      order_id: metadata.order_id || null, status: metadata.status || 'success', ...metadata,
+    }
+    const queue = JSON.parse(localStorage.getItem('tajiri-audit') || '[]')
+    localStorage.setItem('tajiri-audit', JSON.stringify([entry, ...queue].slice(0, 500)))
+  }
+
+  useEffect(() => {
+    let active = true
+    const prepareUsers = async () => {
+      let stored = JSON.parse(localStorage.getItem('tajiri-users') || '[]')
+      if (!stored.length) {
+        stored = [
+          { id: 'user-owner', name: 'Tajiri Owner', initials: 'TO', role: 'owner', active: true, email: 'owner@tajiripos.local', password_hash: await sha256('owner123'), pin_hash: await sha256('123456') },
+          { id: 'user-jm', name: 'John Mwangi', initials: 'JM', role: 'cashier', active: true, email: 'jm@tajiripos.local', password_hash: await sha256('cashier123'), pin_hash: await sha256('2468') },
+          { id: 'user-ah', name: 'Amina Hassan', initials: 'AH', role: 'manager', active: true, email: 'manager@tajiripos.local', password_hash: await sha256('manager123'), pin_hash: await sha256('1357') },
+        ]
+        localStorage.setItem('tajiri-users', JSON.stringify(stored))
+      }
+      if (active) { setUsers(stored); setAuthReady(true) }
+    }
+    prepareUsers()
+    return () => { active = false }
+  }, [])
+
+  const notify = message => { setToast(message); setTimeout(() => setToast(''), 2200) }
+
+  const openSettings = () => {
+    setSettingsTab('register')
+    setSettingsAdminUnlocked(false)
+    setSettingsPin('')
+    setSettingsError('')
+    setModal({ type: 'settings' })
+  }
+
+  const unlockSettingsAdmin = async event => {
+    event.preventDefault()
+    if (lockoutUntil > Date.now()) {
+      setSettingsError('Too many attempts. Wait before trying again.')
+      return
+    }
+    if (!/^\d{4,6}$/.test(settingsPin)) {
+      setSettingsError('Enter a 4–6 digit manager PIN')
+      return
+    }
+    const pinHash = await sha256(settingsPin)
+    const manager = users.find(user =>
+      user.active && ['owner', 'manager', 'admin'].includes(String(user.role).toLowerCase()) && user.pin_hash === pinHash
+    )
+    if (!manager) {
+      setSettingsPin('')
+      recordAuthFailure(setSettingsError)
+      return
+    }
+    setSettingsAdminUnlocked(true)
+    setSettingsError('')
+    setSettingsPin('')
+    setFailedAttempts(0)
+    setLockoutUntil(0)
+    localStorage.setItem('tajiri-failed-attempts', '0')
+    localStorage.setItem('tajiri-lockout-until', '0')
+    logEvent('settings.admin_unlocked', { actor: manager.initials || manager.name, status: 'success' })
+  }
+
+  const updatePosSetting = (key, value) => setPosSettings(settings => ({ ...settings, [key]: value }))
+
+  const moveTender = (method, direction) => {
+    const from = posSettings.enabledTenders.indexOf(method)
+    const to = from + direction
+    if (from < 0 || to < 0 || to >= posSettings.enabledTenders.length) return
+    const next = [...posSettings.enabledTenders]
+    ;[next[from], next[to]] = [next[to], next[from]]
+    updatePosSetting('enabledTenders', next)
+  }
+
+  const toggleTender = method => {
+    const enabled = posSettings.enabledTenders.includes(method)
+    if (enabled && posSettings.enabledTenders.length === 1) {
+      notify('At least one payment method must remain enabled')
+      return
+    }
+    const next = enabled
+      ? posSettings.enabledTenders.filter(item => item !== method)
+      : [...posSettings.enabledTenders, method]
+    if (enabled && payment === method) setPayment(next[0])
+    updatePosSetting('enabledTenders', next)
+  }
+
+  const startSession = (user) => {
+    const next = {
+      session_id: randomId(), user_id: user.id, actor: user.initials,
+      role: user.role, device_id: 'POS-01', started_at: new Date().toISOString(), status: 'active',
+    }
+    sessionStorage.setItem('tajiri-session', JSON.stringify(next))
+    const queue = JSON.parse(localStorage.getItem('tajiri-audit') || '[]')
+    queue.unshift({ event_id: randomId(), timestamp: new Date().toISOString(), event: locked ? 'auth.pin_unlock' : 'auth.login', actor: user.initials, role: user.role, register: 'POS-01', status: 'success' })
+    localStorage.setItem('tajiri-audit', JSON.stringify(queue.slice(0, 500)))
+    setSession(next);
+    setLocked(false); setPin(''); setAuthError('')
+    setFailedAttempts(0); setLockoutUntil(0)
+    localStorage.setItem('tajiri-failed-attempts', '0')
+    localStorage.setItem('tajiri-lockout-until', '0')
+  }
+
+  const recordAuthFailure = (setError = setAuthError) => {
+    const attempts = failedAttempts + 1
+    const lockout = attempts >= 5 ? Date.now() + 60_000 : 0
+    setFailedAttempts(lockout ? 0 : attempts)
+    setLockoutUntil(lockout)
+    localStorage.setItem('tajiri-failed-attempts', String(lockout ? 0 : attempts))
+    localStorage.setItem('tajiri-lockout-until', String(lockout))
+    setError(lockout ? 'Too many attempts. Register locked for 60 seconds.' : 'Invalid credentials')
+  }
+
+  const login = async event => {
+    event.preventDefault()
+    if (lockoutUntil > Date.now()) {
+      setAuthError('Too many attempts. Wait before trying again.')
+      return
+    }
+    const data = new FormData(event.currentTarget)
+    const email = String(data.get('email')).trim().toLowerCase()
+    const passwordHash = await sha256(String(data.get('password')))
+    const user = users.find(u => u.email?.toLowerCase() === email && u.password_hash === passwordHash && u.active)
+    if (!user) { recordAuthFailure(); return }
+    startSession(user)
+  }
+
+  const signup = async event => {
+    event.preventDefault()
+    const data = new FormData(event.currentTarget)
+    const name = String(data.get('business')).trim()
+    const email = String(data.get('email')).trim().toLowerCase()
+    const password = String(data.get('password'))
+    const pinCode = String(data.get('managerPin'))
+    if (password.length < 10 || !/[a-z]/i.test(password) || !/\d/.test(password)) { setAuthError('Use at least 10 characters with a letter and a number'); return }
+    if (!/^\d{4,6}$/.test(pinCode)) { setAuthError('Manager PIN must be 4–6 digits'); return }
+    if (users.some(u => u.email?.toLowerCase() === email)) { setAuthError('This account already exists'); return }
+    const pinHash = await sha256(pinCode)
+    if (users.some(user => user.pin_hash === pinHash) || ['0000', '000000', '1234', '123456'].includes(pinCode)) {
+      setAuthError('Choose a unique PIN that is not a common default')
+      return
+    }
+    const owner = {
+      id: randomId(), name, initials: 'TO', role: 'owner', active: true,
+      email, password_hash: await sha256(password), pin_hash: pinHash,
+    }
+    try {
+      const response = await fetch('/api/workspaces.php', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'project', name, branch_name: 'Branch 01', station_code: 'POS-01', selling_mode: signupMode }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.message || 'Could not create the first project')
+      const listResponse = await fetch('/api/workspaces.php')
+      const listData = await listResponse.json()
+      if (!listResponse.ok) throw new Error(listData.message || 'Could not load the new project')
+      setWorkspaces(listData.projects)
+      const selected = { projectId: result.project_id, branchId: result.branch_id }
+      setPosSettingsByBranch(current => ({ ...current, [selected.branchId]: normalizePosSettings({ ...current[selected.branchId], sellingMode: signupMode }) }))
+      setActiveWorkspace(selected)
+      localStorage.setItem('tajiri-active-workspace', JSON.stringify(selected))
+    } catch (error) {
+      setAuthError(error instanceof Error ? `Workspace setup failed: ${error.message}` : 'Workspace setup failed')
+      return
+    }
+    const nextUsers = [...users, owner]
+    localStorage.setItem('tajiri-users', JSON.stringify(nextUsers))
+    localStorage.setItem('tajiri-store', JSON.stringify({ name, currency: 'KSh', vat: 16 }))
+    setUsers(nextUsers)
+    const queue = JSON.parse(localStorage.getItem('tajiri-audit') || '[]')
+    queue.unshift({ event_id: randomId(), timestamp: new Date().toISOString(), event: 'auth.signup', actor: owner.email, role: 'owner', register: 'POS-01', status: 'success' })
+    localStorage.setItem('tajiri-audit', JSON.stringify(queue.slice(0, 500)))
+    startSession(owner)
+  }
+
+  const unlock = async event => {
+    event?.preventDefault()
+    if (lockoutUntil > Date.now()) {
+      setAuthError('Too many attempts. Wait before trying again.')
+      return
+    }
+    if (!/^\d{4,6}$/.test(pin)) { setAuthError('Enter a 4–6 digit PIN'); return }
+    const hash = await sha256(pin)
+    const user = users.find(u => u.active && u.pin_hash === hash)
+    if (!user) { recordAuthFailure(); setPin(''); return }
+    startSession(user)
+  }
+
+  const logout = () => {
+    if (cart.length && !window.confirm('Sign out and discard the current sale?')) return
+    logEvent('auth.logout', { status: 'success' })
+    sessionStorage.removeItem('tajiri-session')
+    setSession(null)
+    setLocked(false)
+    setPin('')
+    setAuthError('')
+    setAuthMode('login')
+    setView('sales')
+    setCart([])
+    setDiscount(0)
+    setQuery('')
+    setCustomer('Walk-in customer')
+    setPaymentOpen(false)
+    setCashReceived('')
+    setMpesaPhone('')
+    setCardReference('')
+    setSplitCash('')
+    setSplitOther('')
+    setModal(null)
+  }
+
+  const lockScreen = (message = 'Register locked') => {
+    setLocked(true); setPin(''); setAuthError(message)
+  }
+
+  useEffect(() => {
+    if (!session || locked) return
+    let timeout
+    const reset = () => { clearTimeout(timeout); timeout = setTimeout(() => lockScreen('Auto-lock: PIN required'), 5 * 60 * 1000) }
+    const activity = ['pointerdown', 'keydown', 'touchstart']
+    activity.forEach(type => window.addEventListener(type, reset))
+    reset()
+    return () => { clearTimeout(timeout); activity.forEach(type => window.removeEventListener(type, reset)) }
+  }, [session, locked])
+
+  const filtered = useMemo(() => products.filter(p =>
+    (!query || `${p.name} ${p.category} ${p.barcode} ${p.sku || ''}`.toLowerCase().includes(query.toLowerCase()))
+  ), [products, query])
+  const canSellCustomCatalogItem = product => posSettings.sellingMode === 'custom' && product.category === 'Custom items'
+  const showCategoryProducts = !query.trim() && !posSettings.hideProductsByDefault
+
+  const activeProject = workspaces.find(project => project.id === activeWorkspace.projectId)
+  const activeBranch = activeProject?.branches.find(branch => branch.id === activeWorkspace.branchId)
+  const vatRate = Number(activeBranch?.settings?.vatRate ?? activeProject?.vat_rate ?? 16)
+  const activeBusinessName = activeProject?.name || businessName
+  const activeSellingMode = sellingModes.find(mode => mode.id === posSettings.sellingMode) || sellingModes[0]
+  const subtotal = cart.reduce((sum, item) => sum + item.price * item.qty, 0)
+  const discountCap = subtotal * Math.max(0, Math.min(100, Number(posSettings.maxDiscountPercent) || 0)) / 100
+  const discountValue = Math.min(discount, subtotal, discountCap)
+  const taxable = subtotal - discountValue
+  const tax = cart.reduce((sum, item) => {
+    const lineGross = item.price * item.qty
+    const lineTaxable = subtotal ? lineGross - discountValue * lineGross / subtotal : 0
+    const rate = Number(item.taxRate ?? vatRate)
+    return sum + lineTaxable * (rate / (posSettings.taxInclusive ? 100 + rate : 100))
+  }, 0)
+  const total = posSettings.taxInclusive ? taxable : taxable + tax
+  const paymentMethods = posSettings.enabledTenders.filter(method => tenderTypes.includes(method))
+  const contextHeaders = () => ({
+    'X-Tajiri-Project': activeWorkspace.projectId,
+    'X-Tajiri-Branch': activeWorkspace.branchId,
+  })
+
+  useEffect(() => {
+    localStorage.setItem('tajiri-theme', theme)
+  }, [theme])
+
+  useEffect(() => {
+    localStorage.setItem('tajiri-held-orders-by-branch', JSON.stringify(heldByBranch))
+  }, [heldByBranch])
+
+  useEffect(() => {
+    localStorage.setItem('tajiri-employees', JSON.stringify(employees))
+  }, [employees])
+
+  useEffect(() => {
+    localStorage.setItem('tajiri-next-order-number', String(currentOrderNumber))
+  }, [currentOrderNumber])
+
+  useEffect(() => {
+    const timer = setInterval(() => setCurrentTime(new Date()), 30_000)
+    return () => clearInterval(timer)
+  }, [])
+
+  useEffect(() => {
+    localStorage.setItem('tajiri-dark', String(dark))
+  }, [dark])
+
+  useEffect(() => {
+    localStorage.setItem('tajiri-pos-settings-by-branch', JSON.stringify(posSettingsByBranch))
+  }, [posSettingsByBranch])
+
+  useEffect(() => {
+    let active = true
+    const loadWorkspaces = async () => {
+      try {
+        const response = await fetch('/api/workspaces.php')
+        const data = await response.json()
+        if (!response.ok || !Array.isArray(data.projects) || data.projects.length === 0) {
+          throw new Error(data.message || 'No projects are configured')
+        }
+        if (!active) return
+        const projects = data.projects
+        const preferred = readStoredValue(localStorage, 'tajiri-active-workspace', {})
+        const selectedProject = projects.find(project => project.id === preferred.projectId) || projects[0]
+        const selectedBranch = selectedProject.branches.find(branch => branch.id === preferred.branchId) || selectedProject.branches[0]
+        const selected = { projectId: selectedProject.id, branchId: selectedBranch.id }
+        setWorkspaces(projects)
+        setPosSettingsByBranch(current => {
+          const next = { ...current }
+          projects.forEach(project => project.branches.forEach(branch => {
+            const stored = current[branch.id] || readStoredValue(localStorage, `tajiri-pos-settings:${branch.id}`, {})
+            next[branch.id] = normalizePosSettings({
+              ...stored,
+              ...(branch.settings?.posSettings || {}),
+              taxInclusive: Boolean(project.tax_inclusive),
+            })
+          }))
+          return next
+        })
+        setActiveWorkspace(selected)
+        localStorage.setItem('tajiri-active-workspace', JSON.stringify(selected))
+        setWorkspaceReady(true)
+      } catch (error) {
+        if (!active) return
+        setWorkspaceReady(true)
+        setApiOnline(false)
+        notify(error instanceof Error ? `Workspace service unavailable: ${error.message}` : 'Workspace service unavailable')
+      }
+    }
+    loadWorkspaces()
+    return () => { active = false }
+  }, [])
+
+  const switchWorkspace = (projectId, branchId) => {
+    if (!['owner', 'manager', 'admin'].includes(String(session.role).toLowerCase())) {
+      return notify('Ask a manager to switch project or branch')
+    }
+    if (cart.length) return notify('Hold or clear the current sale before switching branches')
+    const selected = { projectId, branchId }
+    setActiveWorkspace(selected)
+    const selectedSettings = normalizePosSettings(posSettingsByBranch[branchId] || workspaces.find(project => project.id === projectId)?.branches.find(branch => branch.id === branchId)?.settings?.posSettings)
+    setPayment(current => selectedSettings.enabledTenders.includes(current) ? current : selectedSettings.enabledTenders[0] || 'Cash')
+    localStorage.setItem('tajiri-active-workspace', JSON.stringify(selected))
+    setProducts([])
+    setSales([])
+    setDiscount(0)
+    setQuery('')
+    setSearchIndex(0)
+    setPaymentOpen(false)
+    setModal(null)
+    logEvent('workspace.switched', { project_id: projectId, branch_id: branchId, status: 'success' })
+  }
+
+  const saveWorkspace = async event => {
+    event.preventDefault()
+    if (!['owner', 'manager', 'admin'].includes(String(session.role).toLowerCase())) {
+      setWorkspaceError('Manager access is required to add a project or branch')
+      return
+    }
+    const data = new FormData(event.currentTarget)
+    const name = String(data.get('name') || '').trim()
+    const body = workspaceFormType === 'project'
+      ? { type: 'project', name, branch_name: String(data.get('branchName') || 'Main Branch').trim(), station_code: String(data.get('stationCode') || 'POS-01').trim(), selling_mode: String(data.get('sellingMode') || 'retail') }
+      : { type: 'branch', project_id: String(data.get('projectId') || ''), name, station_code: String(data.get('stationCode') || '').trim(), selling_mode: String(data.get('sellingMode') || 'retail') }
+    try {
+      const response = await fetch('/api/workspaces.php', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.message || 'Unable to create project or branch')
+      const listResponse = await fetch('/api/workspaces.php')
+      const listData = await listResponse.json()
+      if (!listResponse.ok) throw new Error(listData.message || 'Workspace list could not be refreshed')
+      setWorkspaces(listData.projects)
+      const selected = { projectId: result.project_id, branchId: result.branch_id }
+      setPosSettingsByBranch(current => ({ ...current, [selected.branchId]: normalizePosSettings({ ...current[selected.branchId], sellingMode: body.selling_mode }) }))
+      setActiveWorkspace(selected)
+      localStorage.setItem('tajiri-active-workspace', JSON.stringify(selected))
+      setModal(null)
+      setView('sales')
+      notify(workspaceFormType === 'project' ? 'Project created' : 'Branch created')
+    } catch (error) {
+      setWorkspaceError(error instanceof Error ? error.message : 'Unable to create project or branch')
+    }
+  }
+
+  useEffect(() => {
+    if (!workspaceReady) return
+    let active = true
+    const loadProducts = async () => {
+      try {
+        const headers = {
+          'X-Tajiri-Project': activeWorkspace.projectId,
+          'X-Tajiri-Branch': activeWorkspace.branchId,
+        }
+        const response = await fetch('/api/products.php', { headers })
+        if (!response.ok) throw new Error('Unable to load products from the POS database')
+        const data = await response.json()
+        if (!active) return
+        if (Array.isArray(data.products) && data.products.length) {
+          const seedOrder = new Map(seedProducts.map((product, index) => [String(product.id), index]))
+          const ordered = [...data.products].sort((a, b) => {
+            const aIndex = seedOrder.get(String(a.id))
+            const bIndex = seedOrder.get(String(b.id))
+            if (aIndex !== undefined || bIndex !== undefined) {
+              return (aIndex ?? Number.MAX_SAFE_INTEGER) - (bIndex ?? Number.MAX_SAFE_INTEGER)
+            }
+            return a.name.localeCompare(b.name)
+          })
+          setProducts(ordered)
+        } else {
+          if (activeWorkspace.branchId !== 'branch-nairobi-hq') {
+            setProducts([])
+            setApiOnline(true)
+            return
+          }
+          const seeded = await Promise.all(seedProducts.map(product =>
+            fetch('/api/products.php', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...headers },
+              body: JSON.stringify({ ...product, tax_rate: product.taxRate ?? null }),
+            })
+          ))
+          if (seeded.some(result => !result.ok)) throw new Error('Could not initialize the product catalog')
+          setProducts(seedProducts)
+        }
+        setApiOnline(true)
+      } catch {
+        if (!active) return
+        setApiOnline(false)
+        notify('POS database is unavailable. Product changes will not be saved.')
+      }
+    }
+    loadProducts()
+    return () => { active = false }
+  }, [workspaceReady, activeWorkspace.projectId, activeWorkspace.branchId])
+
+  useEffect(() => {
+    if (view !== 'branches' || !workspaceReady) return
+    let active = true
+    const loadCatalog = async () => {
+      setCatalogLoading(true)
+      try {
+        const response = await fetch('/api/products.php?catalog=1', { headers: {
+          'X-Tajiri-Project': activeWorkspace.projectId,
+          'X-Tajiri-Branch': activeWorkspace.branchId,
+        } })
+        const data = await response.json()
+        if (!response.ok) throw new Error(data.message || 'Shared catalog could not be loaded')
+        if (active) setCatalogProducts(Array.isArray(data.products) ? data.products : [])
+      } catch (error) {
+        if (active) notify(error instanceof Error ? error.message : 'Shared catalog could not be loaded')
+      } finally {
+        if (active) setCatalogLoading(false)
+      }
+    }
+    loadCatalog()
+    return () => { active = false }
+  }, [view, workspaceReady, activeWorkspace.projectId, activeWorkspace.branchId])
+
+  useEffect(() => {
+    if (view !== 'branches' || !workspaceReady || !['owner', 'manager', 'admin'].includes(String(session?.role || '').toLowerCase())) return
+    let active = true
+    const loadProjectSales = async () => {
+      setProjectSalesLoading(true)
+      try {
+        const headers = {
+          'X-Tajiri-Project': activeWorkspace.projectId,
+          'X-Tajiri-Branch': activeWorkspace.branchId,
+        }
+        const response = await fetch('/api/sales.php?scope=project', { headers })
+        const data = await response.json()
+        if (!response.ok) throw new Error(data.message || 'Project sales summary could not be loaded')
+        if (active) setProjectSales(Array.isArray(data.sales) ? data.sales : [])
+      } catch (error) {
+        if (active) notify(error instanceof Error ? error.message : 'Project sales summary could not be loaded')
+      } finally {
+        if (active) setProjectSalesLoading(false)
+      }
+    }
+    loadProjectSales()
+    return () => { active = false }
+  }, [view, workspaceReady, activeWorkspace.projectId, activeWorkspace.branchId, session?.role])
+
+  useEffect(() => {
+    if (!workspaceReady) return
+    let active = true
+    const loadSales = async () => {
+      try {
+        const response = await fetch('/api/sales.php', { headers: {
+          'X-Tajiri-Project': activeWorkspace.projectId,
+          'X-Tajiri-Branch': activeWorkspace.branchId,
+        } })
+        if (!response.ok) throw new Error('Unable to load sales history')
+        const data = await response.json()
+        if (!active) return
+        const loadedSales = Array.isArray(data.sales) ? data.sales : []
+        setSales(loadedSales)
+        const nextNumber = loadedSales.reduce((max, sale) => Math.max(max, Number(sale.number) || 0), 1047) + 1
+        setCurrentOrderNumber(nextNumber)
+        setApiOnline(true)
+      } catch {
+        if (!active) return
+        setApiOnline(false)
+        notify('Sales database is unavailable. Check the PHP service.')
+      }
+    }
+    loadSales()
+    return () => { active = false }
+  }, [workspaceReady, activeWorkspace.projectId, activeWorkspace.branchId])
+
+  const saveProductToApi = async (product, method = 'PUT') => {
+    try {
+      const response = await fetch('/api/products.php', {
+        method,
+        headers: { 'Content-Type': 'application/json', ...contextHeaders() },
+        body: JSON.stringify(product),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.message || 'Could not save product')
+      setApiOnline(true)
+    } catch (error) {
+      setApiOnline(false)
+      throw error
+    }
+  }
+
+  const linkCatalogProduct = async product => {
+    try {
+      await saveProductToApi({ ...product, stock: 0 }, 'POST')
+      setProducts(current => [...current, { ...product, stock: 0 }])
+      setCatalogProducts(current => current.map(item => item.id === product.id ? { ...item, linked: true, stock: 0 } : item))
+      notify(`${product.name} added to ${activeBranch?.name || 'this branch'} with zero opening stock`)
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not add catalog item to branch')
+    }
+  }
+
+  const requestManagerApproval = action => {
+    setOverrideAction(action)
+    setOverridePin('')
+    setSettingsError('')
+    setModal({ type: 'manager-approval' })
+  }
+
+  const approveManagerAction = async event => {
+    event.preventDefault()
+    if (lockoutUntil > Date.now()) {
+      setSettingsError('Too many attempts. Wait before trying again.')
+      return
+    }
+    if (!/^\d{4,6}$/.test(overridePin)) {
+      setSettingsError('Enter a 4–6 digit manager PIN')
+      return
+    }
+    const pinHash = await sha256(overridePin)
+    const manager = users.find(user =>
+      user.active && ['owner', 'manager', 'admin'].includes(String(user.role).toLowerCase()) && user.pin_hash === pinHash
+    )
+    if (!manager) {
+      setOverridePin('')
+      recordAuthFailure(setSettingsError)
+      return
+    }
+    const action = overrideAction
+    setOverrideAction(null)
+    setOverridePin('')
+    setSettingsError('')
+    setFailedAttempts(0)
+    setLockoutUntil(0)
+    localStorage.setItem('tajiri-failed-attempts', '0')
+    localStorage.setItem('tajiri-lockout-until', '0')
+    logEvent('catalog.manager_approved', { actor: manager.initials || manager.name, action: action?.type || 'unknown', status: 'success' })
+    if (action?.type === 'product') setModal({ type: 'product', product: action.product })
+    else if (action?.type === 'stock-adjustment') setModal({ type: 'stock-adjustment' })
+    else if (action?.type === 'link-catalog') {
+      setModal(null)
+      await linkCatalogProduct(action.product)
+    } else {
+      setModal(null)
+    }
+  }
+
+  const addProduct = product => {
+    const customCatalogItem = posSettings.sellingMode === 'custom' && product.category === 'Custom items'
+    if (product.stock < 1 && !customCatalogItem) return notify('Out of stock')
+    if (!cart.length) logEvent('pos.order_opened', { order_id: currentOrderNumber, status: 'active' })
+    setCart(prev => {
+      const found = prev.find(x => x.id === product.id)
+      if (found) {
+        if (!customCatalogItem && found.qty >= product.stock) { notify('Stock limit reached'); return prev }
+        return prev.map(x => x.id === product.id ? { ...x, qty: x.qty + 1 } : x)
+      }
+      return [...prev, { ...product, qty: 1, note: '', customItem: customCatalogItem, catalogItem: customCatalogItem, taxRate: product.taxRate ?? vatRate }]
+    })
+    if (posSettings.autoFocusSearch) setTimeout(() => document.querySelector('#pos-search')?.focus(), 0)
+  }
+
+  const addCustomItem = async event => {
+    event.preventDefault()
+    const data = new FormData(event.currentTarget)
+    const name = String(data.get('name') || '').trim()
+    const price = Number(data.get('price'))
+    const taxRate = Number(data.get('taxRate'))
+    if (!name || !Number.isFinite(price) || price <= 0 || !Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100) {
+      notify('Enter a name, positive price, and valid tax rate')
+      return
+    }
+
+    let id = `custom-${randomId()}`
+    const saveToCatalog = data.get('saveToCatalog') === 'on'
+    try {
+      if (saveToCatalog) {
+        const response = await fetch('/api/products.php', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...contextHeaders() },
+          body: JSON.stringify({ id: `product-${randomId()}`, name, category: 'Custom items', price, cost: 0, tax_rate: taxRate, stock: 0 }),
+        })
+        const result = await response.json()
+        if (!response.ok) throw new Error(result.message || 'Could not save this item to the catalog')
+        id = result.id
+        setProducts(current => [...current, { id, name, category: 'Custom items', price, cost: 0, taxRate, stock: 0, barcode: '', sku: '' }])
+      }
+
+      const item = { id, name, category: 'Custom items', price, cost: 0, stock: null, qty: 1, note: '', customItem: true, catalogItem: saveToCatalog, taxRate }
+      if (!cart.length) logEvent('pos.order_opened', { order_id: currentOrderNumber, status: 'active' })
+      setCart(current => [...current, item])
+      setModal(null)
+      notify(saveToCatalog ? 'Custom item saved and added' : 'Custom item added')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Custom item could not be added')
+    }
+  }
+
+  const holdOrder = () => {
+    if (!cart.length) return notify('No active order to hold')
+    setHeld(prev => [{ id: randomId(), number: currentOrderNumber, customer, cart, discount, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }, ...prev])
+    setCurrentOrderNumber(number => number + 1)
+    setCart([]); setDiscount(0); logEvent('pos.order_hold', { order_id: currentOrderNumber, status: 'held' }); notify('Order moved to held sales')
+  }
+  const holdOrderRef = useRef(holdOrder)
+
+  useEffect(() => {
+    holdOrderRef.current = holdOrder
+  })
+
+  useEffect(() => {
+    const key = e => {
+      if (e.key === '/' || e.key === 'F2' || e.key === 'F8' || (e.ctrlKey && e.key.toLowerCase() === 'k')) { e.preventDefault(); document.querySelector('#pos-search')?.focus() }
+      if (e.key === 'F4') { e.preventDefault(); setView('orders') }
+      if (e.key === 'F9') { e.preventDefault(); holdOrderRef.current() }
+      if (e.key === 'F10' || e.key === 'F12') { e.preventDefault(); if (cart.length) setPaymentOpen(true) }
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [cart.length])
+
+  const completeSale = async () => {
+    if (!cart.length) return
+    if (savingSale) return
+    if (payment === 'M-Pesa' && !/^254[17]\d{8}$/.test(mpesaPhone.replace(/\s/g,''))) {
+      notify('Enter a valid Kenyan mobile number, e.g. 254712345678')
+      return
+    }
+    if (payment === 'Card' && cardReference.trim().length < 4) {
+      notify('Enter a card authorization reference')
+      return
+    }
+    const splitCashAmount = Number(splitCash)
+    const splitOtherAmount = Number(splitOther)
+    if (payment === 'Split' && (!splitCash || !splitOther || splitCashAmount < 0 || splitOtherAmount <= 0 || Math.abs(splitCashAmount + splitOtherAmount - total) > 0.01)) {
+      notify('Split amounts must add up to the amount due')
+      return
+    }
+    if (payment === 'Cash') {
+      const received = Number(cashReceived)
+      if (!cashReceived || received < total) {
+        notify(`Cash received is below ${money(total)}`)
+        return
+      }
+    }
+
+    const sale = {
+      id: randomId(),
+      number: currentOrderNumber,
+      customer,
+      payment,
+      cashier: users.find(user => user.id === session.user_id)?.name || session.actor,
+      discount: discountValue,
+      vat_rate: vatRate,
+      tax_inclusive: posSettings.taxInclusive,
+      cash_received: payment === 'Cash' ? Number(cashReceived) : payment === 'Split' ? splitCashAmount : null,
+      phone: payment === 'M-Pesa' ? mpesaPhone : null,
+      reference: payment === 'Card' ? cardReference.trim() : payment === 'Split' ? `Cash ${splitCashAmount.toFixed(2)} + ${splitMethod} ${splitOtherAmount.toFixed(2)}; ${cardReference.trim()}` : null,
+      items: cart.map(item => ({
+        product_id: item.id,
+        quantity: item.qty,
+        ...(item.customItem ? { custom_item: true, catalog_item: item.catalogItem === true, name: item.name, price: item.price, tax_rate: item.taxRate } : {}),
+      })),
+    }
+
+    setSavingSale(true)
+    try {
+      const response = await fetch('/api/sales.php', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...contextHeaders() },
+        body: JSON.stringify(sale),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.message || 'Sale could not be saved')
+
+      setProducts(prev => prev.map(product => {
+        const line = result.items.find(item => String(item.product_id) === String(product.id))
+        return line ? { ...product, stock: Number(line.stock_after) } : product
+      }))
+      const completedSale = { ...result, customer, payment, cashier: sale.cashier, created_at: new Date().toISOString() }
+      setSales(prev => [completedSale, ...prev])
+      setCurrentOrderNumber(Number(result.number) + 1)
+      setCart([]); setDiscount(0); setCashReceived(''); setMpesaPhone('')
+      setCardReference(''); setSplitCash(''); setSplitOther('')
+      setPaymentOpen(false); setApiOnline(true)
+      logEvent('pos.charge_completed', { order_id: result.number, payment, status: 'success', total: result.total })
+      setModal({ type: 'receipt', sale: completedSale })
+      notify(`Sale #${result.number} saved • ${payment} payment recorded`)
+    } catch (error) {
+      setApiOnline(false)
+      notify(error instanceof Error ? error.message : 'Sale failed; your cart is unchanged')
+    } finally {
+      setSavingSale(false)
+    }
+  }
+
+  const updateLine = (id, type) => setCart(prev => prev.map(item => {
+    if (item.id !== id) return item
+    if (type === 'minus') return { ...item, qty: item.qty - 1 }
+    if (Number.isFinite(item.stock) && item.qty >= item.stock) { notify('Stock limit reached'); return item }
+    return { ...item, qty: item.qty + 1 }
+  }).filter(item => item.qty > 0))
+
+  const openProductModal = product => requestManagerApproval({ type: 'product', product })
+
+  const saveProduct = async event => {
+    event.preventDefault()
+    const data = new FormData(event.currentTarget)
+    const next = {
+      id: modal.product?.id || Date.now(),
+      name: data.get('name'), category: data.get('category'),
+      price: Number(data.get('price')), cost: Number(data.get('cost')),
+      stock: Number(data.get('stock')), taxRate: data.get('taxRate') === '' ? null : Number(data.get('taxRate')),
+      sku: data.get('sku') || data.get('barcode') || `SKU-${Date.now()}`, barcode: data.get('barcode') || data.get('sku') || `AUTO${Date.now()}`,
+    }
+    if (!next.name.trim() || !Number.isFinite(next.price) || next.price < 0 || !Number.isFinite(next.cost) || next.cost < 0 || !Number.isFinite(next.stock) || next.stock < 0 || (posSettings.sellingMode !== 'weight' && !Number.isInteger(next.stock)) || (next.taxRate !== null && (!Number.isFinite(next.taxRate) || next.taxRate < 0 || next.taxRate > 100))) {
+      notify('Enter a name, valid prices, tax rate, and stock quantity')
+      return
+    }
+    try {
+      await saveProductToApi(next, modal.product ? 'PUT' : 'POST')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Product was not saved')
+      return
+    }
+    setProducts(prev => modal.product ? prev.map(p => p.id === modal.product.id ? next : p) : [...prev, next])
+    setModal(null); notify(modal.product ? 'Product updated' : 'Product added')
+  }
+
+  const deleteProduct = async id => {
+    try {
+      const response = await fetch('/api/products.php', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json', ...contextHeaders() },
+        body: JSON.stringify({ id }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.message || 'Product could not be removed')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Product was not removed')
+      return
+    }
+    setProducts(prev => prev.filter(p => String(p.id) !== String(id)))
+    setModal(null); notify('Product deactivated')
+  }
+
+  const saveEmployee = event => {
+    event.preventDefault()
+    const data = new FormData(event.currentTarget)
+    setEmployees(prev => [...prev, {
+      name: data.get('name'), role: data.get('role'),
+      branch: data.get('branch'), status: data.get('status'),
+    }])
+    setModal(null); notify('Employee account added')
+  }
+
+  const saveStockAdjustment = async event => {
+    event.preventDefault()
+    const data = new FormData(event.currentTarget)
+    const id = String(data.get('productId'))
+    const adjustment = Number(data.get('adjustment'))
+    const product = products.find(item => String(item.id) === id)
+    if (!product || !Number.isFinite(adjustment) || adjustment === 0 || (posSettings.sellingMode !== 'weight' && !Number.isInteger(adjustment)) || product.stock + adjustment < 0) {
+      notify('Choose a product and enter a valid stock adjustment')
+      return
+    }
+    const updated = { ...product, stock: product.stock + adjustment }
+    try {
+      await saveProductToApi(updated)
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Stock adjustment was not saved')
+      return
+    }
+    setProducts(prev => prev.map(item => String(item.id) === id ? updated : item))
+    logEvent('inventory.stock_adjustment', { product_id: id, quantity: adjustment, reason: String(data.get('reason') || '') })
+    setModal(null)
+    notify(`Stock updated: ${updated.name} now has ${updated.stock}`)
+  }
+
+  const exportCsv = (filename, columns, rows) => {
+    const escapeCell = value => `"${String(value ?? '').replace(/"/g, '""')}"`
+    const content = [columns, ...rows].map(row => row.map(escapeCell).join(',')).join('\r\n')
+    const url = URL.createObjectURL(new Blob([`\uFEFF${content}`], { type: 'text/csv;charset=utf-8' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${filename}-${new Date().toISOString().slice(0, 10)}.csv`
+    link.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const exportReport = name => {
+    const dateFor = sale => new Date(sale.created_at).toLocaleString('en-KE')
+    const costFor = sale => (sale.items || []).reduce((sum, item) => sum + Number(item.cost_at_sale || 0) * Number(item.quantity || 0), 0)
+    if (name === 'Inventory valuation') {
+      exportCsv('inventory-valuation', ['SKU', 'Product', 'Category', 'Quantity', 'Cost price', 'Stock value'], products.map(product => [
+        product.sku || product.barcode, product.name, product.category, product.stock, product.cost, product.stock * product.cost,
+      ]))
+      return
+    }
+
+    const selected = name === 'M-Pesa reconciliation' ? sales.filter(sale => sale.payment === 'M-Pesa') : sales
+    const reports = {
+      'Sales summary': ['Receipt', 'Date', 'Cashier', 'Customer', 'Payment', 'Subtotal', 'Discount', 'VAT', 'Total'],
+      'Profit & loss': ['Receipt', 'Date', 'Sales before VAT', 'Discount', 'Cost of goods', 'Gross profit'],
+      'VAT report': ['Receipt', 'Date', 'Net sale', 'VAT', 'Total'],
+      'M-Pesa reconciliation': ['Receipt', 'Date', 'Phone', 'Reference', 'Total'],
+      'Employee performance': ['Cashier', 'Transactions', 'Sales total'],
+    }
+    if (name === 'Employee performance') {
+      const totals = selected.reduce((result, sale) => {
+        const cashier = sale.cashier || 'Unknown'
+        const row = result.get(cashier) || { count: 0, total: 0 }
+        row.count += 1
+        row.total += Number(sale.total || 0)
+        result.set(cashier, row)
+        return result
+      }, new Map())
+      exportCsv('employee-performance', reports[name], [...totals].map(([cashier, value]) => [cashier, value.count, value.total.toFixed(2)]))
+      return
+    }
+    const rows = selected.map(sale => {
+      if (name === 'Profit & loss') return [sale.number, dateFor(sale), sale.subtotal, sale.discount, costFor(sale), Number(sale.subtotal || 0) - Number(sale.discount || 0) - costFor(sale)]
+      if (name === 'VAT report') return [sale.number, dateFor(sale), Number(sale.subtotal || 0) - Number(sale.discount || 0), sale.vat, sale.total]
+      if (name === 'M-Pesa reconciliation') return [sale.number, dateFor(sale), sale.phone, sale.reference, sale.total]
+      return [sale.number, dateFor(sale), sale.cashier, sale.customer, sale.payment, sale.subtotal, sale.discount, sale.vat, sale.total]
+    })
+    exportCsv(name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), reports[name], rows)
+  }
+
+  const askAssistant = event => {
+    event.preventDefault()
+    const question = aiQuestion.trim().toLowerCase()
+    if (!question) return
+    const dateKey = value => new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Nairobi', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(new Date(value))
+    const today = sales.filter(sale => dateKey(sale.created_at) === dateKey(Date.now()))
+    if (question.includes('sale') || question.includes('revenue') || question.includes('today')) {
+      setAiResponse(`There are ${today.length} recorded transactions today, totaling ${money(today.reduce((sum, sale) => sum + Number(sale.total || 0), 0))}.`)
+      return
+    }
+    if (question.includes('profit')) {
+      const profit = today.reduce((sum, sale) => sum + Number(sale.subtotal || 0) - Number(sale.discount || 0) - (sale.items || []).reduce((cost, item) => cost + Number(item.cost_at_sale || 0) * Number(item.quantity || 0), 0), 0)
+      setAiResponse(`Recorded gross profit today is ${money(profit)} before operating expenses.`)
+      return
+    }
+    if (question.includes('stock') || question.includes('restock') || question.includes('inventory')) {
+      const low = products.filter(product => product.stock <= posSettings.lowStockThreshold)
+      setAiResponse(low.length ? `Check these low or out-of-stock products: ${low.map(product => `${product.name} (${product.stock})`).join(', ')}.` : 'No products are currently at or below the low-stock threshold of 3 units.')
+      return
+    }
+    setAiResponse('I can answer from your recorded data about today’s sales, gross profit, and low-stock products.')
+  }
+
+  const renderSales = () => (
+    <div className="register-screen">
+      <header className="register-header">
+        <button className="register-home" onClick={() => setView('dashboard')} title="Open dashboard">Tajiri POS <span>| {activeBusinessName} · {activeBranch?.name || 'Main Register'} · {activeBranch?.station_code || 'POS-01'}</span></button>
+        <div className="register-header-tools">
+          <button className="register-recall" onClick={() => setView('orders')}>◷ Hold/Recall Tickets ({held.length}) <kbd>F4</kbd></button>
+          <span className="register-cashier">♙ Cashier: {users.find(user => user.id === session.user_id)?.name || session.actor}</span>
+          <time>{new Intl.DateTimeFormat('en-KE', { timeZone: 'Africa/Nairobi', hour: 'numeric', minute: '2-digit' }).format(currentTime)}</time>
+        </div>
+      </header>
+      <div className="register-toolbar">
+        <div className="register-status">
+          <div><strong>{activeBranch?.name || 'MAIN REGISTER'}</strong><small>{activeBranch?.station_code || 'POS-01'} · Mode: {activeSellingMode.label}</small></div>
+          <span className={`register-connection ${apiOnline ? 'connected' : 'disconnected'}`}>● {apiOnline ? 'DATABASE CONNECTED' : 'DATABASE OFFLINE'}</span>
+          <span className="register-etims">eTIMS: Setup required</span>
+        </div>
+        <div className="register-search-controls">
+          <div className="catalog-toolbar">
+            <div className="search-wrap">
+              <label className="search-box"><span>⌕</span><input id="pos-search" value={query} onChange={e => { setQuery(e.target.value); setSearchIndex(0) }} onKeyDown={e => {
+                if (e.key === 'ArrowDown' && filtered.length) { e.preventDefault(); setSearchIndex(index => (index + 1) % Math.min(filtered.length, 7)) }
+                if (e.key === 'ArrowUp' && filtered.length) { e.preventDefault(); const visible = Math.min(filtered.length, 7); setSearchIndex(index => (index - 1 + visible) % visible) }
+                if (e.key === 'Escape') { setQuery(''); setSearchIndex(0) }
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  const exact = filtered.find(p => p.barcode?.toLowerCase() === query.trim().toLowerCase() || p.sku?.toLowerCase() === query.trim().toLowerCase())
+                  const product = exact || filtered[searchIndex % Math.min(filtered.length || 1, 7)]
+                  if (product && (product.stock > 0 || canSellCustomCatalogItem(product))) {
+                    addProduct(product)
+                    if (posSettings.clearSearchAfterAdd) { setQuery(''); setSearchIndex(0) }
+                  }
+                  else if (product) notify('Out of stock')
+                  else if (query.trim()) notify('No matching product')
+                }
+              }} placeholder="Search product, SKU or scan barcode (F8)" /><kbd>F8</kbd></label>
+              {query.trim() && <div className="search-results">
+                <div className="search-results-head"><span>Search results for <strong>“{query}”</strong></span><small>{filtered.length} found</small></div>
+                {filtered.slice(0, 7).map((product, index) => <button type="button" className={`search-result${searchIndex === index ? ' selected' : ''}`} key={product.id} onMouseEnter={() => setSearchIndex(index)} onClick={() => { addProduct(product); if (posSettings.clearSearchAfterAdd) { setQuery(''); setSearchIndex(0) } }}>
+                  <span className="result-mark">{product.name.charAt(0)}</span>
+                  <span className="result-info"><strong>{product.name}</strong><small>SKU: {product.sku || product.barcode || '—'} <i className={product.stock <= posSettings.lowStockThreshold && lowStockAlerts ? 'result-stock low' : 'result-stock'}>{product.stock} in stock</i> <i className="result-category">{product.category}</i></small></span>
+                  <span className="result-price">{money(product.price)}<small>Enter to add</small></span>
+                </button>)}
+                {!filtered.length && <div className="search-no-results">No matching products. Check the name or barcode.</div>}
+                {!!filtered.length && <div className="search-results-foot">↑ ↓ to navigate <span>Enter to add</span><span>Esc to clear</span></div>}
+              </div>}
+            </div>
+            {posSettings.sellingMode === 'custom' && <button className="custom-item-button" onClick={() => setModal({ type: 'custom-item' })}>＋ Custom item</button>}
+            <button className="icon-btn" onClick={() => setShowStock(!showStock)} title="Toggle stock counts">◫</button>
+          </div>
+          <button className="register-customer-lookup" onClick={() => setModal({ type: 'customer' })}><span>♙</span><div><small>Loyalty / Customer Lookup</small><strong>{customer}</strong></div><b>Find</b></button>
+        </div>
+      </div>
+      <div className="sales-layout">
+        <section className="catalog-pane">
+        {showCategoryProducts ? <div className={`product-grid ${showStock ? 'show-stock' : ''}`}>
+          {filtered.map(p => <button className="product-card" key={p.id} disabled={p.stock === 0 && !canSellCustomCatalogItem(p)} onClick={() => addProduct(p)} onDoubleClick={() => openProductModal(p)}>
+            <div className="product-head"><strong>{p.name}</strong>{p.stock === 0 && !canSellCustomCatalogItem(p) ? <span className="stock-badge out">Out of stock</span> : p.stock <= posSettings.lowStockThreshold && lowStockAlerts && !canSellCustomCatalogItem(p) ? <span className="stock-badge">Low stock</span> : canSellCustomCatalogItem(p) ? <span className="stock-badge">Custom</span> : null}</div>
+            <div className="product-bottom"><span>{money(p.price)}</span><small>{p.stock} in stock</small></div>
+          </button>)}
+          {!filtered.length && <div className="empty-grid"><div>⌕</div><strong>No matching products</strong><span>Try another name or barcode</span></div>}
+        </div> : !query.trim() && <div className="catalog-empty">
+          <div className="catalog-empty-icon"><svg viewBox="0 0 160 120" aria-hidden="true"><path d="M37 33h78v42H37z" /><path d="M49 43v22m9-22v22m10-22v22m8-22v22m10-22v22m9-22v22" /><path d="m37 75 20 18h42l16-18" /><circle cx="112" cy="82" r="20" /><path d="m126 97 17 16" /></svg></div>
+          <h2>Search or Scan to Add Products</h2>
+          <p>Products are hidden by default. Search or scan a barcode to find items.</p>
+          <span>Use the search field above or scan a barcode</span>
+          <div className="quick-keys"><span><kbd>F8</kbd> Search / scan</span><span><kbd>F9</kbd> Hold order</span><span><kbd>F12</kbd> Checkout</span></div>
+        </div>}
+      </section>
+
+      <aside className="cart-pane">
+        <div className="cart-head"><div><small>{posSettings.sellingMode === 'restaurant' ? 'CURRENT TICKET' : 'CURRENT SALE'}</small><h2>{posSettings.sellingMode === 'restaurant' ? 'Ticket' : 'Sale'} #{currentOrderNumber}</h2></div><div className="cart-head-actions"><span>{cart.reduce((sum, item) => sum + item.qty, 0)} items</span><button onClick={() => { setCart([]); setDiscount(0); logEvent('pos.order_cleared', { order_id: currentOrderNumber, status: 'success' }) }}>Clear</button></div></div>
+        <button className="customer-row" onClick={() => setModal({ type: 'customer' })}><span>♙</span><div><small>Customer</small><strong>{customer}</strong></div><b>Change</b></button>
+        <div className="cart-items">
+          {!cart.length ? <div className="empty-cart"><div>⌑</div><strong>Your cart is empty</strong><span>Add products to start a sale</span></div> : cart.map(item => <div className="cart-line" key={item.id}>
+            <div className="line-mark">{item.name.charAt(0)}</div>
+            <div className="line-info"><strong>{item.name}</strong><small>{money(item.price)} each</small><input value={item.note} onChange={e => setCart(prev => prev.map(x => x.id === item.id ? { ...x, note: e.target.value } : x))} placeholder="Add line note" /></div>
+            <div className="line-controls"><strong className="line-total">{money(item.price * item.qty)}</strong>{posSettings.sellingMode === 'weight' && !item.customItem ? <label className="weight-field"><span>{posSettings.weightUnit}</span><input className="weight-quantity" type="number" min="0.001" step="0.001" aria-label={`${item.name} quantity in ${posSettings.weightUnit}`} value={item.qty} onChange={event => {
+              const quantity = Number(event.target.value)
+              if (!Number.isFinite(quantity) || quantity <= 0) return
+              if (quantity > item.stock) return notify('Quantity exceeds available stock')
+              setCart(current => current.map(line => line.id === item.id ? { ...line, qty: quantity } : line))
+            }} /></label> : <div className="stepper"><button onClick={() => updateLine(item.id, 'minus')} aria-label={`Decrease ${item.name}`}>−</button><span>{item.qty}</span><button onClick={() => updateLine(item.id, 'plus')} aria-label={`Increase ${item.name}`}>+</button></div>}<button className="remove-line" onClick={() => setCart(prev => prev.filter(x => x.id !== item.id))} title="Remove line" aria-label={`Remove ${item.name}`}>×</button></div>
+          </div>)}
+        </div>
+        <div className="cart-footer">
+          <div className="discount"><label>Promo / discount</label><div><input type="number" min="0" max={Math.min(subtotal, discountCap)} value={discount || ''} onChange={e => setDiscount(Math.min(Number(e.target.value) || 0, subtotal, discountCap))} placeholder="0" /><button onClick={() => { logEvent('pos.discount_applied', { order_id: currentOrderNumber, value: discountValue, status: 'success' }); notify('Discount applied before VAT') }}>Apply</button></div><div className="discount-presets">{posSettings.quickDiscounts.map(percent => <button type="button" key={percent} onClick={() => setDiscount(Math.min(subtotal * Number(percent) / 100, discountCap))}>{percent}%</button>)}<small>Max {posSettings.maxDiscountPercent}%</small></div></div>
+          <div className="totals"><div><span>Subtotal</span><strong>{money(subtotal)}</strong></div>{discountValue > 0 && <div><span>Discount</span><strong>- {money(discountValue)}</strong></div>}<div><span>VAT ({posSettings.taxInclusive ? 'included' : 'added'})</span><strong>{money(tax)}</strong></div><div className="grand"><span>Total</span><strong>{money(total)}</strong></div></div>
+          <div className="cart-tenders">{paymentMethods.map(method => <button key={method} className={payment === method ? 'active' : ''} onClick={() => setPayment(method)}>{method}</button>)}</div>
+          <button className="charge" disabled={!cart.length || savingSale} onClick={() => setPaymentOpen(true)}><span>Pay / Checkout</span><strong>{money(total)}</strong><kbd>F10</kbd></button>
+        </div>
+      </aside>
+      <div className="register-actions"><button onClick={holdOrder}>Hold ticket <kbd>F9</kbd></button><button onClick={() => setView('orders')}>Recall ticket <kbd>F4</kbd></button><button onClick={() => document.querySelector('#pos-search')?.focus()}>Price check <kbd>F2</kbd></button><button onClick={() => exportReport('Sales summary')}>Sales report</button><button onClick={() => {
+        const sale = sales[0]
+        if (!sale) return notify('No completed receipt to reprint')
+        setModal({ type: 'receipt', sale: { ...sale, change: Math.max(Number(sale.cash_received || 0) - Number(sale.total || 0), 0) } })
+      }}>Reprint receipt</button><button onClick={() => {
+        if (!cart.length || !window.confirm('Discard this sale and clear the cart?')) return
+        setCart([]); setDiscount(0); logEvent('pos.order_discarded', { order_id: currentOrderNumber, status: 'discarded' })
+      }}>Discard sale</button><button onClick={openSettings}>Settings</button><button onClick={() => setView('inventory')}>Inventory</button><button onClick={logout}>Sign out</button></div>
+    </div>
+    </div>
+  )
+
+  const tables = {
+    customers: [['Amina Hassan','0712 345 678','KSh 4,500 credit','Gold'],['Peter Kamau','0701 234 567','No balance','Silver'],['Grace Njeri','0798 111 222','KSh 1,200 credit','Gold']],
+    employees,
+  }
+
+  const renderTableView = (title, subtitle, rows) => (
+    <section className="page-view"><div className="page-head"><div><small>MANAGEMENT</small><h1>{title}</h1><p>{subtitle}</p></div>{title === 'Products' && <button className="primary" onClick={() => requestManagerApproval({ type: 'product', product: null })}>＋ Add product</button>}{title === 'Employees' && <button className="primary" onClick={() => setModal({ type: 'employee' })}>＋ Add employee</button>}</div>
+      {title === 'Products' ? <div className="data-table"><div className="table-row table-title"><span>Product</span><span>Category</span><span>Buy / Sell</span><span>Stock</span><span></span></div>{products.map(p => <div className="table-row" key={p.id}><strong>{p.name}</strong><span>{p.category}</span><span>{money(p.cost)} / {money(p.price)}</span><span className={p.stock <= 10 ? 'danger' : ''}>{p.stock}</span><button onClick={() => openProductModal(p)}>Edit</button></div>)}</div> : <div className="data-table"><div className="table-row table-title">{rows[0].map((h,i) => <span key={i}>{i === 0 ? title.replace(/s$/, '') : ['Details','Status','Tier'][i-1] || 'Value'}</span>)}</div>{rows.map((row,i) => <div className="table-row" key={i}>{row.map((cell,j)=><span key={j}>{cell}</span>)}</div>)}</div>}
+    </section>
+  )
+
+  const renderDashboard = () => {
+    const dateKey = value => new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Nairobi', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(new Date(value))
+    const todayKey = dateKey(currentTime)
+    const todaysSales = sales.filter(sale => dateKey(sale.created_at) === todayKey)
+    const revenue = todaysSales.reduce((sum, sale) => sum + Number(sale.total || 0), 0)
+    const profit = todaysSales.reduce((sum, sale) => sum + Number(sale.subtotal || 0) - Number(sale.discount || 0) - (sale.items || []).reduce((cost, item) => cost + Number(item.cost_at_sale || 0) * Number(item.quantity || 0), 0), 0)
+    const lowStock = products.filter(product => product.stock > 0 && product.stock <= posSettings.lowStockThreshold).length
+    const mpesaCount = todaysSales.filter(sale => sale.payment === 'M-Pesa').length
+    const sevenDays = Array.from({ length: 7 }, (_, index) => {
+      const date = new Date(currentTime)
+      date.setDate(date.getDate() - (6 - index))
+      const key = dateKey(date)
+      return {
+        key,
+        label: new Intl.DateTimeFormat('en-KE', { timeZone: 'Africa/Nairobi', weekday: 'short' }).format(date),
+        value: sales.filter(sale => dateKey(sale.created_at) === key).reduce((sum, sale) => sum + Number(sale.total || 0), 0),
+      }
+    })
+    const chartMax = Math.max(...sevenDays.map(day => day.value), 1)
+    const productTotals = new Map()
+    sales.forEach(sale => (sale.items || []).forEach(item => {
+      const current = productTotals.get(item.name) || 0
+      productTotals.set(item.name, current + Number(item.quantity || 0))
+    }))
+    const topProducts = [...productTotals].sort((a, b) => b[1] - a[1]).slice(0, 4)
+    const topMax = Math.max(...topProducts.map(([, quantity]) => quantity), 1)
+
+    return <section className="page-view"><div className="page-head"><div><small>BUSINESS OVERVIEW</small><h1>Dashboard</h1><p>{new Intl.DateTimeFormat('en-KE', { dateStyle: 'full', timeZone: 'Africa/Nairobi' }).format(currentTime)}</p></div><button className="primary" onClick={() => exportReport('Sales summary')}>Download report</button></div>
+      <div className="metric-grid"><Metric label="Today's sales" value={money(revenue)} change={`${todaysSales.length} transactions`} /><Metric label="Gross profit" value={money(profit)} change="Before operating expenses" /><Metric label="Transactions" value={String(todaysSales.length)} change={`${mpesaCount} M-Pesa`} /><Metric label="Low stock" value={`${lowStock} items`} change={lowStock ? 'Needs attention' : 'Stock levels healthy'} warn={lowStock > 0} /></div>
+      <div className="dashboard-grid"><div className="panel"><div className="panel-head"><h3>Sales trend</h3><span>Last 7 days</span></div><div className="chart">{sevenDays.map(day => <div key={day.key} title={`${day.label}: ${money(day.value)}`} style={{height:`${Math.max(day.value / chartMax * 100, 4)}%`}} />)}</div><div className="chart-labels">{sevenDays.map(day => <small key={day.key}>{day.label}</small>)}</div></div><div className="panel"><div className="panel-head"><h3>Top products</h3><span>Units sold</span></div>{topProducts.length ? topProducts.map(([name, quantity]) => <div className="rank-row" key={name}><strong>{name}</strong><div><i style={{width:`${quantity / topMax * 100}%`}} /></div><span>{quantity}</span></div>) : <div className="empty-state"><strong>No sales recorded yet</strong><span>Completed sales will appear here</span></div>}</div></div>
+    </section>
+  }
+
+  const renderInventory = () => (
+    <section className="page-view"><div className="page-head"><div><small>STOCK CONTROL</small><h1>Inventory</h1><p>Stock values from the current product catalog</p></div><button className="primary" onClick={() => requestManagerApproval({ type: 'stock-adjustment' })}>＋ Stock adjustment</button></div>
+      <div className="metric-grid"><Metric label="Inventory value" value={money(products.reduce((sum, product) => sum + product.stock * product.cost, 0))} change="At recorded cost price" /><Metric label="Low stock" value={`${products.filter(product => product.stock > 0 && product.stock <= posSettings.lowStockThreshold).length} items`} change={`${posSettings.lowStockThreshold} or fewer in stock`} warn={products.some(product => product.stock > 0 && product.stock <= posSettings.lowStockThreshold)} /><Metric label="Out of stock" value={`${products.filter(product => product.stock === 0).length} items`} change="Reorder needed" warn={products.some(product => product.stock === 0)} /><Metric label="Product count" value={String(products.length)} change="Active catalog" /></div>
+      {renderTableView('Stock levels','Review, transfer or adjust inventory',products.map(p => [p.name,p.category,p.stock,p.stock <= 10?'Reorder':'OK']))}
+    </section>
+  )
+
+  const renderFinance = () => {
+    const dateKey = value => new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Nairobi', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(new Date(value))
+    const todayKey = dateKey(currentTime)
+    const today = sales.filter(sale => dateKey(sale.created_at) === todayKey)
+    const totalByMethod = method => today.filter(sale => sale.payment === method).reduce((sum, sale) => sum + Number(sale.total || 0), 0)
+    const grossProfit = today.reduce((sum, sale) => sum + Number(sale.subtotal || 0) - Number(sale.discount || 0) - (sale.items || []).reduce((cost, item) => cost + Number(item.cost_at_sale || 0) * Number(item.quantity || 0), 0), 0)
+    const cash = totalByMethod('Cash')
+    const mpesa = totalByMethod('M-Pesa')
+    const card = totalByMethod('Card')
+    const split = totalByMethod('Split')
+    const vat = today.reduce((sum, sale) => sum + Number(sale.vat || 0), 0)
+    return <section className="page-view"><div className="page-head"><div><small>FINANCIALS</small><h1>Finance</h1><p>Recorded transactions for today</p></div><button className="primary" onClick={() => exportReport('Sales summary')}>Export sales</button></div>
+      <div className="metric-grid"><Metric label="Gross profit" value={money(grossProfit)} change="Before operating expenses" /><Metric label="Cash sales" value={money(cash)} change="Recorded at checkout" /><Metric label="M-Pesa sales" value={money(mpesa)} change="Manually recorded" /><Metric label="VAT collected" value={money(vat)} change={`${today.length} transactions`} /></div>
+      <div className="panel"><div className="panel-head"><h3>Today's reconciliation</h3><span>{apiOnline ? 'Database connected' : 'Database offline'}</span></div><div className="reconcile"><div><span>Cash</span><strong>{money(cash)}</strong></div><div><span>M-Pesa</span><strong>{money(mpesa)}</strong></div><div><span>Card</span><strong>{money(card)}</strong></div><div><span>Split tender</span><strong>{money(split)}</strong></div><div><span>VAT</span><strong>{money(vat)}</strong></div><div><span>Gross profit</span><strong>{money(grossProfit)}</strong></div></div><p className="finance-notice">Expenses, customer credit, and payment-provider settlement are not connected yet.</p></div>
+    </section>
+  }
+
+  const renderBranches = () => {
+    const projectRevenue = projectSales.reduce((sum, sale) => sum + Number(sale.total || 0), 0)
+    const canManage = ['owner', 'manager', 'admin'].includes(String(session.role).toLowerCase())
+    return <section className="page-view">
+      <div className="page-head"><div><small>PROJECTS & LOCATIONS</small><h1>Projects and branches</h1><p>Sales, held tickets, catalog availability, and inventory are scoped to the selected branch.</p></div>{canManage && <div className="workspace-actions"><button className="primary" onClick={() => { setWorkspaceFormType('project'); setWorkspaceError(''); setModal({ type: 'workspace' }) }}>＋ New project</button><button className="primary" onClick={() => { setWorkspaceFormType('branch'); setWorkspaceError(''); setModal({ type: 'workspace' }) }}>＋ Add branch</button></div>}</div>
+      {canManage && <div className="metric-grid workspace-metrics"><Metric label="Project sales" value={money(projectRevenue)} change={projectSalesLoading ? 'Loading all branches…' : `${projectSales.length} recorded transactions`} /><Metric label="Projects" value={String(workspaces.length)} change="Shared catalog workspace" /><Metric label="Branches" value={String(workspaces.reduce((sum, project) => sum + project.branches.length, 0))} change="Stock and ticket scope" /><Metric label="Active register" value={activeBranch?.station_code || 'POS-01'} change={`${activeProject?.name || businessName} · ${activeBranch?.name || 'Main branch'}`} /></div>}
+      <div className="workspace-project-list">{workspaces.map(project => <div className="panel workspace-project" key={project.id}>
+        <div className="panel-head"><div><h3>{project.name}</h3><span>{project.currency} · VAT {project.vat_rate}%</span></div><b>{project.id === activeWorkspace.projectId ? 'ACTIVE PROJECT' : 'PROJECT'}</b></div>
+        <div className="workspace-branches">{project.branches.map(branch => {
+          const branchSales = projectSales.filter(sale => sale.branch_id === branch.id)
+          const branchRevenue = branchSales.reduce((sum, sale) => sum + Number(sale.total || 0), 0)
+          return <div className="workspace-branch" key={branch.id}><div><strong>{branch.name}</strong><small>{branch.station_code}</small></div><span>{canManage ? `${branchSales.length} sales · ${money(branchRevenue)}` : branch.id === activeWorkspace.branchId ? 'Assigned register' : 'Branch register'}</span><button disabled={branch.id === activeWorkspace.branchId || !canManage} onClick={() => switchWorkspace(project.id, branch.id)}>Switch</button></div>
+        })}</div>
+      </div>)}</div>
+      {canManage && <div className="panel shared-catalog"><div className="panel-head"><h3>Shared catalog</h3><span>{activeBranch?.name || 'Current branch'}</span></div>{catalogLoading ? <p>Loading catalog…</p> : catalogProducts.filter(product => !product.linked).length ? catalogProducts.filter(product => !product.linked).map(product => <div className="shared-catalog-item" key={product.id}><div><strong>{product.name}</strong><small>{product.sku || product.barcode || 'No SKU'} · {product.category}</small></div><strong>{money(product.price)}</strong><button onClick={() => requestManagerApproval({ type: 'link-catalog', product })}>Add to branch</button></div>) : <p>Every catalog item is already linked to this branch.</p>}</div>}
+      <p className="finance-notice">Catalog items are shared across projects; branch prices and stock are separate. Payment providers, eTIMS, transfers, and server-enforced user assignments still require production services.</p>
+    </section>
+  }
+
+  const renderAi = () => (
+    <section className="page-view ai-view"><div className="page-head"><div><small>TAJIRI BUSINESS INSIGHTS</small><h1>Business assistant</h1><p>Answers based on your recorded sales and current inventory</p></div><span className={`ai-live ${apiOnline ? '' : 'offline'}`}>● {apiOnline ? 'Database connected' : 'Database offline'}</span></div>
+      <div className="ai-layout"><div className="ai-chat"><div className="ai-message"><div>✦</div><p>Ask about recorded sales, gross profit, or stock. I’ll only use information saved in this POS.</p></div>{aiResponse && <div className="ai-message"><div>✦</div><p>{aiResponse}</p></div>}<form className="ai-input" onSubmit={askAssistant}><input value={aiQuestion} onChange={event => setAiQuestion(event.target.value)} placeholder="e.g. What were today's sales?" /><button type="submit">Ask</button></form></div><div className="ai-insights"><h3>Stock attention</h3>{products.filter(product => product.stock <= posSettings.lowStockThreshold).length ? products.filter(product => product.stock <= posSettings.lowStockThreshold).map(product => <Insight key={product.id} title={product.name} text={product.stock ? `${product.stock} remaining` : 'Out of stock'} />) : <p>No low-stock products to flag.</p>}</div></div>
+    </section>
+  )
+
+  const renderView = () => {
+    if (view === 'sales') return renderSales()
+    if (view === 'dashboard') return renderDashboard()
+    if (view === 'products') return renderTableView('Products','Manage catalog, pricing and stock',[])
+    if (view === 'inventory') return renderInventory()
+    if (view === 'finance') return renderFinance()
+    if (view === 'customers') return renderTableView('Customers','Profiles, credit and purchase history',tables.customers)
+    if (view === 'employees') return renderTableView('Employees','Manage roles, branches and permissions',employees.map(e => [e.name,e.role,e.branch,e.status]))
+    if (view === 'orders') return <section className="page-view"><div className="page-head"><div><small>SALES</small><h1>Held orders</h1><p>Resume parked sales</p></div></div>{held.length ? held.map(o => <button className="held-card" key={o.id} onClick={() => { setCart(o.cart); setDiscount(o.discount || 0); setHeld(prev => prev.filter(x => x.id !== o.id)); setCurrentOrderNumber(o.number); setView('sales') }}><strong>Order #{o.number}</strong><span>{o.customer}</span><span>{o.cart.length} items</span><b>{money(o.cart.reduce((s,i)=>s+i.price*i.qty,0))}</b></button>) : <div className="empty-state"><strong>No held orders</strong><span>Park an active sale with F9</span></div>}</section>
+    if (view === 'branches') return renderBranches()
+    if (view === 'reports') return <section className="page-view"><div className="page-head"><div><small>REPORTS</small><h1>Reports</h1><p>Export completed sales and current inventory</p></div></div><div className="report-grid">{['Sales summary','Profit & loss','VAT report','M-Pesa reconciliation','Inventory valuation','Employee performance'].map(name => <button className="report-card" key={name} onClick={() => exportReport(name)}><span>▥</span><strong>{name}</strong><small>Download CSV</small></button>)}</div><div className="panel recent-sales"><div className="panel-head"><h3>Recent sales</h3><span>{sales.length} recorded</span></div>{sales.length ? <div className="data-table"><div className="table-row table-title"><span>Receipt</span><span>Date</span><span>Cashier</span><span>Payment</span><span>Total</span></div>{sales.slice(0, 20).map(sale => <div className="table-row" key={sale.id}><strong>#{sale.number}</strong><span>{new Date(sale.created_at).toLocaleString('en-KE')}</span><span>{sale.cashier || 'Unknown'}</span><span>{sale.payment}</span><strong>{money(sale.total)}</strong></div>)}</div> : <div className="empty-state"><strong>No sales recorded yet</strong><span>Completed sales will show here</span></div>}</div></section>
+    if (view === 'ai') return renderAi()
+    return renderDashboard()
+  }
+
+  if (!authReady && !session) return <div className={`auth-screen theme-${theme}`}><div className="auth-card"><h1>Preparing register…</h1><p>Loading local business accounts</p></div></div>
+
+  if (!session || locked) return (
+    <div className={`auth-screen theme-${theme}`} style={{ '--auth-bg': `url(${heroImage})` }}>
+      <div className="auth-brand">
+        <div>T</div>
+        <strong>Tajiri POS</strong>
+        <span>REGISTER POS-01 • KSh • {vatRate}% VAT</span>
+        <p>Run every sale, stock movement and customer interaction from one secure workspace.</p>
+        <div className="auth-benefits"><span>✓ Real-time sales</span><span>✓ Smart inventory</span><span>✓ Secure PIN access</span></div>
+      </div>
+      {locked ? <form className="auth-card pin-card" onSubmit={unlock}>
+        <div className="auth-avatar">{session?.actor || 'JM'}</div><small>REGISTER LOCKED</small><h1>Enter your PIN</h1>
+        <input className="pin-input" type="password" inputMode="numeric" pattern="[0-9]*" maxLength="6" value={pin} onChange={e => setPin(e.target.value.replace(/\D/g,''))} placeholder="••••" autoFocus />
+        {authError && <p className="auth-error">{authError}</p>}<button className="auth-primary" type="submit">Unlock register</button>
+        <button className="auth-link" type="button" onClick={() => { setLocked(false); setSession(null); sessionStorage.removeItem('tajiri-session') }}>Sign in with account</button>
+      </form> : <form className="auth-card" onSubmit={authMode === 'signup' ? signup : login}>
+        <small>{authMode === 'signup' ? 'CREATE BUSINESS ACCOUNT' : 'WELCOME BACK'}</small>
+        <h1>{authMode === 'signup' ? 'Set up Tajiri POS' : 'Sign in to your store'}</h1>
+        {authMode === 'signup' && <>
+          <label>Business name<input name="business" placeholder="Tajiri Minimart" required /></label>
+          <fieldset className="selling-mode-picker"><legend>What are you selling?</legend><div>{sellingModes.map(mode => <button type="button" key={mode.id} className={signupMode === mode.id ? 'selected' : ''} onClick={() => setSignupMode(mode.id)}><strong>{mode.label}</strong><small>{mode.profile}</small></button>)}</div></fieldset>
+        </>}
+        <label>Email<input name="email" type="email" placeholder="owner@tajiripos.local" defaultValue={authMode === 'login' ? 'owner@tajiripos.local' : ''} required /></label>
+        <label>Password<input name="password" type="password" placeholder={authMode === 'signup' ? 'At least 10 characters' : 'Enter password'} defaultValue={authMode === 'login' ? 'owner123' : ''} required /></label>
+        {authMode === 'signup' && <label>Manager PIN<input name="managerPin" inputMode="numeric" maxLength="6" placeholder="4–6 digits" required /></label>}
+        {authError && <p className="auth-error">{authError}</p>}<button className="auth-primary" type="submit">{authMode === 'signup' ? 'Create account' : 'Sign in'}</button>
+        <button className="auth-link" type="button" onClick={() => { setAuthError(''); setAuthMode(authMode === 'signup' ? 'login' : 'signup') }}>{authMode === 'signup' ? 'Already have an account? Sign in' : 'New owner? Create a business account'}</button>
+        {authMode === 'login' && <div className="demo-users"><span>Demo: Owner owner123 / Cashier cashier123 / Manager manager123</span><span>Cashier PIN: 2468 • Manager PIN: 1357</span></div>}
+      </form>}
+    </div>
+  )
+
+  return <div className={`tajiri-app theme-${theme}${dark ? ' dark' : ''}${view === 'sales' ? ' register-active' : ''}`}>
+    <aside className="sidebar"><div className="brand"><div>T</div><span>{activeBusinessName}</span></div>
+      <nav>{nav.map(([id, icon, label]) => <button key={id} className={view === id ? 'nav active' : 'nav'} onClick={() => setView(id)}><span>{icon}</span><b>{label}</b>{id === 'orders' && held.length > 0 && <em>{held.length}</em>}</button>)}</nav>
+      <div className="sidebar-bottom">
+        <button className="nav" onClick={openSettings}><span>⚙</span><b>Settings</b></button>
+        <button className="nav" onClick={logout}><span>↪</span><b>Sign out</b></button>
+        <div className="profile profile-lock" onClick={() => { logEvent('auth.pin_lock', { status: 'locked' }); lockScreen('Register locked') }}>
+          <div className="avatar">{session.actor}</div>
+          <div><strong>{session.actor === 'JM' ? 'John Mwangi' : users.find(u => u.id === session.user_id)?.name || 'Operator'}</strong><small>{session.role || 'Operator'} • POS-01</small></div>
+        </div>
+      </div>
+    </aside>
+    <main className="main"><header className="topbar"><div><small>{activeBusinessName.toUpperCase()}</small><h1>{view === 'sales' ? (posSettings.sellingMode === 'restaurant' ? 'New Ticket' : 'New Sale') : nav.find(n => n[0] === view)?.[2] || 'Dashboard'}</h1></div><div className="top-actions"><div className="workspace-switcher"><select aria-label="Active project" value={activeWorkspace.projectId} disabled={!['owner', 'manager', 'admin'].includes(String(session.role).toLowerCase())} onChange={event => {
+      const project = workspaces.find(item => item.id === event.target.value)
+      if (project?.branches[0]) switchWorkspace(project.id, project.branches[0].id)
+    }}>{workspaces.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select><select aria-label="Active branch" value={activeWorkspace.branchId} disabled={!['owner', 'manager', 'admin'].includes(String(session.role).toLowerCase())} onChange={event => switchWorkspace(activeWorkspace.projectId, event.target.value)}>{(activeProject?.branches || []).map(branch => <option key={branch.id} value={branch.id}>{branch.name} · {branch.station_code}</option>)}</select></div><button className="hold" onClick={holdOrder}>Ⅱ Hold <kbd>F9</kbd></button><button className={`sync ${apiOnline ? '' : 'offline'}`}>● {apiOnline ? 'Synced' : 'Offline'}</button><button className="settings-button" title="Settings" onClick={openSettings}>⚙ <span>Settings</span></button><button className="bell" title="Lock register" onClick={() => { logEvent('auth.pin_lock', { status: 'locked' }); lockScreen('Register locked') }}>♢</button></div></header>{renderView()}</main>
+
+    {paymentOpen && <div className="modal-backdrop"><div className="modal payment-modal"><button className="modal-close" onClick={() => setPaymentOpen(false)}>×</button><small>CHECKOUT</small><h2>Complete payment</h2><div className="due"><span>Amount due</span><strong>{money(total)}</strong></div><div className="payment-options">{paymentMethods.map(p => <button key={p} className={payment === p ? 'active' : ''} onClick={() => setPayment(p)}>{p}</button>)}</div>
+      {payment === 'Cash' && <div className="payment-fields"><label>Cash received</label><input type="number" min="0" step="0.01" value={cashReceived} onChange={e => setCashReceived(e.target.value)} placeholder="Enter amount" /><div className="tenders">{['Exact','100','500','1000'].map(v => <button key={v} type="button" onClick={() => setCashReceived(v === 'Exact' ? String(total) : v)}>{v}</button>)}</div>{cashReceived && Number(cashReceived) >= total && <small>Change: {money(Number(cashReceived) - total)}</small>}</div>}
+      {payment === 'M-Pesa' && <div className="payment-fields"><label>M-Pesa phone number</label><input inputMode="tel" value={mpesaPhone} onChange={e => setMpesaPhone(e.target.value.replace(/[^\d]/g,''))} placeholder="2547XXXXXXXX" /></div>}
+      {payment === 'Card' && <div className="payment-fields"><label>Card authorization reference</label><input value={cardReference} onChange={e => setCardReference(e.target.value)} placeholder="Enter terminal approval code" /></div>}
+      {payment === 'Split' && <div className="payment-fields split-fields"><label>Split payment</label><div><input aria-label="Cash portion" type="number" min="0" step="0.01" value={splitCash} onChange={e => setSplitCash(e.target.value)} placeholder="Cash amount" /><input aria-label="Other portion" type="number" min="0" step="0.01" value={splitOther} onChange={e => setSplitOther(e.target.value)} placeholder="Other amount" /></div><select value={splitMethod} onChange={e => setSplitMethod(e.target.value)}><option>M-Pesa</option><option>Card</option></select><input value={cardReference} onChange={e => setCardReference(e.target.value)} placeholder="Other tender reference" /><small>Amounts must total {money(total)}. Payments are recorded manually; no payment provider is connected.</small></div>}
+      {(payment === 'Card' || payment === 'M-Pesa') && <p className="payment-note">This records an externally completed payment. No payment provider is connected.</p>}
+      <button className="complete" disabled={savingSale} onClick={completeSale}>{savingSale ? 'Saving sale…' : `Complete ${payment} payment`}</button></div></div>}
+
+    {modal && <div className="modal-backdrop"><div className={`modal edit-modal${modal.type === 'settings' ? ' settings-modal' : ''}`}><button className="modal-close" onClick={() => setModal(null)}>×</button>
+      {modal.type === 'receipt' && <div className="receipt-screen"><small>PAYMENT COMPLETE</small><h2>Sale receipt</h2><div className="receipt-print"><header><strong>{businessName}</strong><span>POS-01 • Tax invoice</span></header><div className="receipt-meta"><span>Receipt: #{modal.sale.number}</span><span>{new Date(modal.sale.created_at).toLocaleString('en-KE')}</span><span>Customer: {modal.sale.customer}</span><span>Payment: {modal.sale.payment}</span></div><div className="receipt-lines">{modal.sale.items.map((item, index) => <div key={`${item.product_id}-${index}`}><span>{item.name} × {item.quantity}</span><strong>{money(item.subtotal)}</strong></div>)}</div><div className="receipt-totals"><div><span>Subtotal</span><strong>{money(modal.sale.subtotal)}</strong></div><div><span>Discount</span><strong>- {money(modal.sale.discount)}</strong></div><div><span>VAT</span><strong>{money(modal.sale.vat)}</strong></div><div className="receipt-total"><span>Total paid</span><strong>{money(modal.sale.total)}</strong></div>{modal.sale.change > 0 && <div><span>Change</span><strong>{money(modal.sale.change)}</strong></div>}</div><footer>Thank you for shopping with us.</footer></div><div className="receipt-actions"><button type="button" className="complete" onClick={() => window.print()}>Print receipt</button><button type="button" onClick={() => setModal(null)}>Done</button></div></div>}
+      {modal.type === 'manager-approval' && <><small>MANAGER APPROVAL</small><h2>Catalog change approval</h2><form className="settings-unlock" onSubmit={approveManagerAction}><p>A manager PIN is required to edit products, adjust stock, or link shared catalog items.</p><label>Manager PIN<input type="password" inputMode="numeric" autoComplete="one-time-code" maxLength="6" value={overridePin} onChange={event => setOverridePin(event.target.value.replace(/\D/g, ''))} /></label>{settingsError && <p className="auth-error">{settingsError}</p>}<button type="submit" className="complete">Approve change</button><small>Local PIN gate only; production approvals must be enforced by the server.</small></form></>}
+      {modal.type === 'product' && <><small>{modal.product ? 'EDIT PRODUCT' : 'NEW PRODUCT'}</small><h2>{modal.product ? 'Edit product' : 'Add product'}</h2><form onSubmit={saveProduct}><div className="form-grid"><label>Product name<input name="name" defaultValue={modal.product?.name || ''} required /></label><label>Category<select name="category" defaultValue={modal.product?.category || 'Groceries'}><option>Groceries</option><option>Beverages</option><option>Snacks</option><option>Personal care</option><option>Custom items</option></select></label><label>Buying price<input name="cost" type="number" defaultValue={modal.product?.cost || 0} /></label><label>Selling price<input name="price" type="number" defaultValue={modal.product?.price || 0} required /></label><label>Tax rate (%)<input name="taxRate" type="number" min="0" max="100" step="0.1" placeholder={`Project default (${vatRate}%)`} defaultValue={modal.product?.taxRate ?? ''} /></label><label>Stock quantity<input name="stock" type="number" step={posSettings.sellingMode === 'weight' ? '0.001' : '1'} defaultValue={modal.product?.stock || 0} /></label><label>SKU<input name="sku" defaultValue={modal.product?.sku || ''} /></label><label>Barcode<input name="barcode" defaultValue={modal.product?.barcode || ''} /></label></div><div className="form-actions">{modal.product && <button type="button" className="danger-btn" onClick={() => deleteProduct(modal.product.id)}>Deactivate</button>}<button type="button" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="primary">Save changes</button></div></form></>}
+      {modal.type === 'stock-adjustment' && <><small>INVENTORY</small><h2>Adjust stock</h2><form onSubmit={saveStockAdjustment}><div className="form-grid"><label>Product<select name="productId" required defaultValue=""><option value="" disabled>Select product</option>{products.map(product => <option key={product.id} value={product.id}>{product.name} ({product.stock} in stock)</option>)}</select></label><label>Adjustment quantity<input name="adjustment" type="number" step={posSettings.sellingMode === 'weight' ? '0.001' : '1'} placeholder="Use a negative number to remove stock" required /></label><label>Reason<input name="reason" placeholder="Delivery, correction, return…" required /></label></div><div className="form-actions"><button type="button" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="primary">Save adjustment</button></div></form></>}
+      {modal.type === 'customer' && <><small>CUSTOMERS</small><h2>Select customer</h2><div className="customer-list">{['Walk-in customer','Amina Hassan','Peter Kamau','Grace Njeri'].map(name => <button key={name} onClick={() => { setCustomer(name); setModal(null) }}><span>♙</span><div><strong>{name}</strong><small>{name === 'Walk-in customer' ? 'No customer details' : 'Purchase history available'}</small></div><b>›</b></button>)}</div></>}
+      {modal.type === 'custom-item' && <><small>AD-HOC SALE</small><h2>Add custom item</h2><form onSubmit={addCustomItem}><div className="form-grid"><label>Item name<input name="name" autoFocus maxLength="120" required /></label><label>Unit price<input name="price" type="number" min="0.01" step="0.01" required /></label><label>Tax rate (%)<input name="taxRate" type="number" min="0" max="100" step="0.1" defaultValue={vatRate} required /></label></div><label className="custom-save-catalog"><input name="saveToCatalog" type="checkbox" /> Save this item to the shared catalog for future sales</label><p className="settings-help">One-time custom items do not change inventory. The selected tax rate is used for this line.</p><div className="form-actions"><button type="button" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="primary">Add to cart</button></div></form></>}
+      {modal.type === 'employee' && <><small>EMPLOYEE MANAGEMENT</small><h2>Add employee</h2><form onSubmit={saveEmployee}><div className="form-grid"><label>Employee name<input name="name" required /></label><label>Role<select name="role"><option>Cashier</option><option>Manager</option><option>Admin</option></select></label><label>Branch<select name="branch"><option>Nairobi HQ</option><option>Westlands</option><option>Kisumu</option></select></label><label>Status<select name="status"><option>Active</option><option>Inactive</option></select></label></div><div className="form-actions"><button type="button" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="primary">Add employee</button></div></form></>}
+      {modal.type === 'workspace' && <><small>WORKSPACE MANAGEMENT</small><h2>{workspaceFormType === 'project' ? 'Create project' : 'Add branch'}</h2><form className="workspace-form" onSubmit={saveWorkspace}><label>{workspaceFormType === 'project' ? 'Project / business name' : 'Branch name'}<input name="name" required placeholder={workspaceFormType === 'project' ? 'e.g. Tajiri Retail' : 'e.g. Westlands'} /></label>{workspaceFormType === 'project' ? <><label>First branch<input name="branchName" defaultValue="Main Branch" required /></label><label>Register station code<input name="stationCode" defaultValue="POS-01" required /></label></> : <><label>Project<select name="projectId" defaultValue={activeWorkspace.projectId} required>{workspaces.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label><label>Register station code<input name="stationCode" placeholder="Auto-generated if blank" /></label></>}<label>Selling mode<select name="sellingMode" defaultValue="retail">{sellingModes.map(mode => <option key={mode.id} value={mode.id}>{mode.label}</option>)}</select></label>{workspaceError && <p className="auth-error">{workspaceError}</p>}<p className="settings-help">Managers only. New branches start with no stock; link shared catalog items and enter that branch’s opening stock before selling.</p><div className="form-actions"><button type="button" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="primary">Create {workspaceFormType === 'project' ? 'project' : 'branch'}</button></div></form></>}
+      {modal.type === 'settings' && <>
+        <small>REGISTER CONFIGURATION</small>
+        <h2>Settings</h2>
+        <div className="settings-tabs">
+          <button type="button" className={settingsTab === 'register' ? 'active' : ''} onClick={() => setSettingsTab('register')}>Cashier</button>
+          <button type="button" className={settingsTab === 'admin' ? 'active' : ''} onClick={() => setSettingsTab('admin')}>Manager / Admin</button>
+          <button type="button" className={settingsTab === 'services' ? 'active' : ''} onClick={() => setSettingsTab('services')}>Integrations</button>
+        </div>
+        {settingsTab === 'register' && <>
+          <section className="settings-section">
+            <h3>Catalog & search</h3>
+            <div className="settings-list">
+              <Setting label="Hide product grid until search" checked={posSettings.hideProductsByDefault} onClick={() => updatePosSetting('hideProductsByDefault', !posSettings.hideProductsByDefault)} />
+              <Setting label="Clear search after adding a product" checked={posSettings.clearSearchAfterAdd} onClick={() => updatePosSetting('clearSearchAfterAdd', !posSettings.clearSearchAfterAdd)} />
+              <Setting label="Return focus to scanner search after adding" checked={posSettings.autoFocusSearch} onClick={() => updatePosSetting('autoFocusSearch', !posSettings.autoFocusSearch)} />
+              <Setting label="Show stock counts" checked={showStock} onClick={() => setShowStock(!showStock)} />
+              <Setting label="Low-stock alerts" checked={lowStockAlerts} onClick={() => setLowStockAlerts(!lowStockAlerts)} />
+            </div>
+            <label className="settings-field">Low-stock threshold (units)<input type="number" min="0" max="100000" step="1" value={posSettings.lowStockThreshold} onChange={event => updatePosSetting('lowStockThreshold', Number(event.target.value) || 0)} /></label>
+            <p className="settings-help">Search accepts product names, partial keywords, SKU, or barcode. Enter adds the selected match.</p>
+          </section>
+          <section className="settings-section">
+            <h3>Register appearance</h3>
+            <div className="theme-picker"><label>Interface theme · {themeOptions.length} choices</label><div>{themeOptions.map(([id,label]) => <button key={id} type="button" className={theme === id ? 'active' : ''} onClick={() => setTheme(id)}><i className={`theme-preview ${id}`} /><span>{label}</span></button>)}</div></div>
+            <div className="settings-list"><Setting label="Dark theme" checked={dark} onClick={() => setDark(!dark)} /></div>
+          </section>
+          <button type="button" className="complete" onClick={() => { setModal(null); notify('Register preferences saved') }}>Done</button>
+        </>}
+        {(settingsTab === 'admin' || settingsTab === 'services') && !settingsAdminUnlocked && <form className="settings-unlock" onSubmit={unlockSettingsAdmin}>
+          <strong>Manager approval required</strong>
+          <p>Tax, payment, and integration settings are restricted. Enter an active owner or manager PIN to continue.</p>
+          <label>Manager PIN<input type="password" inputMode="numeric" autoComplete="one-time-code" maxLength="6" value={settingsPin} onChange={event => setSettingsPin(event.target.value.replace(/\D/g, ''))} /></label>
+          {settingsError && <p className="auth-error">{settingsError}</p>}
+          <button type="submit" className="complete">Unlock manager settings</button>
+          <small>Uses the local POS account PIN. Production access controls require server-side authentication.</small>
+        </form>}
+        {settingsTab === 'admin' && settingsAdminUnlocked && <>
+          <form onSubmit={async event => {
+            event.preventDefault()
+            const data = new FormData(event.currentTarget)
+            const name = String(data.get('businessName')).trim()
+            const vat = Number(data.get('vat'))
+            const maxDiscountPercent = Number(data.get('maxDiscountPercent'))
+            const quickDiscounts = posSettings.quickDiscounts.map(Number)
+            if (!name) return notify('Business name is required')
+            if (!Number.isFinite(vat) || vat < 0 || vat > 100) return notify('Enter a valid VAT percentage')
+            if (!Number.isFinite(maxDiscountPercent) || maxDiscountPercent < 0 || maxDiscountPercent > 100) return notify('Discount cap must be between 0 and 100%')
+            if (quickDiscounts.length !== 3 || quickDiscounts.some(value => !Number.isFinite(value) || value < 1 || value > 100)) return notify('Each quick discount must be between 1 and 100%')
+            const nextSettings = { ...posSettings, maxDiscountPercent, quickDiscounts, showStock, lowStockAlerts }
+            try {
+              const response = await fetch('/api/workspaces.php', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json', ...contextHeaders() },
+                body: JSON.stringify({
+                  project_name: name,
+                  vat_rate: vat,
+                  tax_inclusive: nextSettings.taxInclusive,
+                  branch_settings: { vatRate: vat, posSettings: nextSettings },
+                }),
+              })
+              const result = await response.json()
+              if (!response.ok) throw new Error(result.message || 'Could not save project settings')
+              setPosSettingsByBranch(current => ({
+                ...current,
+                ...Object.fromEntries((activeProject?.branches || []).map(branch => [
+                  branch.id,
+                  normalizePosSettings({ ...current[branch.id], taxInclusive: nextSettings.taxInclusive }),
+                ])),
+              }))
+              setBusinessName(name); setPosSettings(nextSettings)
+              setWorkspaces(current => current.map(project => project.id === activeWorkspace.projectId
+                ? { ...project, name, vat_rate: vat, tax_inclusive: nextSettings.taxInclusive, branches: project.branches.map(branch => branch.id === activeWorkspace.branchId ? { ...branch, settings: { ...branch.settings, vatRate: vat, posSettings: nextSettings } } : branch) }
+                : project))
+              localStorage.setItem('tajiri-store', JSON.stringify({ name, currency: 'KSh', vat }))
+              setModal(null); notify('Manager settings saved')
+            } catch (error) {
+              notify(error instanceof Error ? error.message : 'Could not save project settings')
+            }
+          }}>
+            <section className="settings-section">
+              <h3>Business & tax</h3>
+              <div className="form-grid"><label>Business name<input name="businessName" defaultValue={businessName} required /></label><label>VAT rate (%)<input name="vat" type="number" min="0" max="100" step="0.1" defaultValue={vatRate} required /></label></div>
+              <label className="settings-field">Selling mode<select value={posSettings.sellingMode} onChange={event => {
+                if (cart.length && event.target.value !== posSettings.sellingMode) return notify('Hold or clear the current sale before changing selling mode')
+                updatePosSetting('sellingMode', event.target.value)
+              }}>{sellingModes.map(mode => <option key={mode.id} value={mode.id}>{mode.label}</option>)}</select></label>
+              {posSettings.sellingMode === 'weight' && <label className="settings-field">Default quantity unit<select value={posSettings.weightUnit} onChange={event => updatePosSetting('weightUnit', event.target.value)}><option value="kg">Kilograms (kg)</option><option value="L">Litres (L)</option></select></label>}
+              <p className="settings-help">{activeSellingMode.profile} · {activeSellingMode.setup}. Mode changes are manager-gated and apply only to this branch.</p>
+              <div className="settings-list"><Setting label="Prices include VAT" checked={posSettings.taxInclusive} onClick={() => updatePosSetting('taxInclusive', !posSettings.taxInclusive)} /></div>
+              <p className="settings-help">Inclusive pricing extracts VAT from the shelf price. Exclusive pricing adds VAT at checkout. Product-level zero-rated and exempt groups are not configured in this build.</p>
+            </section>
+            <section className="settings-section">
+              <h3>Discounts & accepted tenders</h3>
+              <div className="settings-field"><label htmlFor="max-discount">Maximum discount (%)</label><input id="max-discount" name="maxDiscountPercent" type="number" min="0" max="100" step="1" defaultValue={posSettings.maxDiscountPercent} /></div>
+              <label className="settings-label">Quick discounts</label>
+              <div className="quick-discount-fields">{[0, 1, 2].map(index => <label key={index}>{index + 1}<input type="number" min="1" max="100" value={posSettings.quickDiscounts[index] ?? ''} onChange={event => {
+                const next = [...posSettings.quickDiscounts]
+                next[index] = Number(event.target.value) || 0
+                updatePosSetting('quickDiscounts', next)
+              }} /></label>)}</div>
+              <div className="tender-settings">{[...posSettings.enabledTenders, ...tenderTypes.filter(method => !posSettings.enabledTenders.includes(method))].map((method, index) => <div className="tender-setting" key={method}><Setting label={`Enable ${method}`} checked={posSettings.enabledTenders.includes(method)} onClick={() => toggleTender(method)} /><div><button type="button" aria-label={`Move ${method} up`} disabled={!posSettings.enabledTenders.includes(method) || index === 0} onClick={() => moveTender(method, -1)}>↑</button><button type="button" aria-label={`Move ${method} down`} disabled={!posSettings.enabledTenders.includes(method) || index >= posSettings.enabledTenders.length - 1} onClick={() => moveTender(method, 1)}>↓</button></div></div>)}</div>
+              <p className="settings-help">M-Pesa and card entries are manual records only; no payment provider or terminal is connected.</p>
+            </section>
+            <button type="submit" className="complete">Save manager settings</button>
+          </form>
+        </>}
+        {settingsTab === 'services' && settingsAdminUnlocked && <section className="settings-section settings-integrations">
+          <h3>Connections & hardware</h3>
+          <div className="integration-status"><strong>KRA eTIMS</strong><span>Not connected</span><p>No eTIMS service or credential storage is configured. Do not enter production API keys into this browser-only app.</p></div>
+          <div className="integration-status"><strong>M-Pesa STK / Paybill and card terminal</strong><span>Manual recording only</span><p>Payments are not initiated or verified by a provider.</p></div>
+          <div className="integration-status"><strong>Receipt printer, cash drawer, and scale</strong><span>Browser print only</span><p>No device bridge is installed. Printer selection, auto-cut, and scale capture are unavailable.</p></div>
+          <div className="integration-status"><strong>Offline sync, shifts, and Z-report</strong><span>Not configured</span><p>Held tickets are stored in this browser; server sync and cash drawer reconciliation are not implemented.</p></div>
+          <div className="integration-status"><strong>Role permissions</strong><span>Local PIN gate</span><p>Manager PIN approval here is client-side only and is not a production security boundary.</p></div>
+        </section>}
+      </>}
+    </div></div>}
+    {toast && <div className="toast">✓ {toast}</div>}
+  </div>
+}
+
+function Metric({ label, value, change, warn }) { return <div className="metric"><small>{label}</small><strong>{value}</strong><span className={warn ? 'warn' : ''}>{change}</span></div> }
+function Insight({ title, text }) { return <div className="insight"><div>✦</div><div><strong>{title}</strong><span>{text}</span></div></div> }
+function Branch({ name, sales }) { return <div className="branch-card"><div className="branch-icon">⌂</div><strong>{name}</strong><span>{sales} today</span><div><i></i><small>Synced 2 min ago</small></div></div> }
+function Setting({ label, checked, onClick }) { return <button type="button" className="setting" onClick={onClick}><span>{label}</span><b className={checked ? 'switch on' : 'switch'}><i /></b></button> }
+
+export default App
