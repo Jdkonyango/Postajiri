@@ -11,10 +11,15 @@ FROM php:8.3-apache
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libsqlite3-dev \
     && docker-php-ext-install pdo_sqlite \
-    && for mpm in mpm_event mpm_worker; do \
-        if [ -e "/etc/apache2/mods-enabled/${mpm}.load" ]; then a2dismod "$mpm"; fi; \
+    && for module in /etc/apache2/mods-enabled/mpm_*.load; do \
+        [ -e "$module" ] || continue; \
+        case "$module" in \
+            */mpm_prefork.load) ;; \
+            *) name="${module##*/}"; a2dismod "${name%.load}" ;; \
+        esac; \
     done \
     && a2enmod mpm_prefork rewrite \
+    && apache2ctl -t \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /var/www/html

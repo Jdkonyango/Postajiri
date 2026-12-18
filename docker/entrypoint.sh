@@ -13,6 +13,19 @@ mkdir -p /var/www/html/api/data
 chown www-data:www-data /var/www/html/api/data
 chmod 770 /var/www/html/api/data
 
+for module in /etc/apache2/mods-enabled/mpm_*.load; do
+  [ -e "$module" ] || continue
+  case "$module" in
+    */mpm_prefork.load) ;;
+    *)
+      name="${module##*/}"
+      a2dismod "${name%.load}"
+      ;;
+  esac
+done
+a2enmod mpm_prefork
+apache2ctl -t
+
 sed -i "s/Listen 80/Listen ${port}/" /etc/apache2/ports.conf
 sed -i "s/<VirtualHost \*:80>/<VirtualHost *:${port}>/" /etc/apache2/sites-available/000-default.conf
 
