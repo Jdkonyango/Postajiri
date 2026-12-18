@@ -3,10 +3,15 @@ import { createClient } from '@supabase/supabase-js'
 let client
 
 export function getSupabaseClient() {
-  const url = import.meta.env.VITE_SUPABASE_URL?.trim()
-  const key = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim()
+  const runtimeConfig = window.__TAJIRI_RUNTIME_CONFIG__ ?? {}
+  const url = (import.meta.env.VITE_SUPABASE_URL || runtimeConfig.VITE_SUPABASE_URL || '').trim()
+  const key = (import.meta.env.VITE_SUPABASE_ANON_KEY || runtimeConfig.VITE_SUPABASE_ANON_KEY || '').trim()
   if (!url || !key) {
-    throw new Error('Supabase is not configured. Copy .env.example to .env.local and add your project URL and anon key.')
+    const missing = [
+      !url && 'VITE_SUPABASE_URL',
+      !key && 'VITE_SUPABASE_ANON_KEY',
+    ].filter(Boolean)
+    throw new Error(`Supabase is not configured. Add ${missing.join(' and ')} to .env.local and restart the app.`)
   }
   if (!client) {
     client = createClient(url, key, {

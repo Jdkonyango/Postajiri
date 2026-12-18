@@ -1,5 +1,9 @@
 # Tajiri POS
 
+## Live preview
+
+[Open Tajiri POS](https://tajirii-pos.netlify.app/). This Netlify preview currently serves the frontend only: Supabase environment variables are not configured, and the PHP API is not deployed there, so sign-in and POS data operations are unavailable. To enable Supabase sign-in on Netlify, add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` under the site's environment variables and redeploy. This does not provide the missing PHP API; use the full-stack Railway setup below for POS data operations.
+
 ## Run locally
 
 Requirements: Node.js/npm and PHP with the PDO SQLite extension.
@@ -16,6 +20,23 @@ The register runs at `http://127.0.0.1:5173/`. The PHP API runs on port 8080 and
 Create a Supabase project, enable the Email provider, and add the app's local URL (`http://127.0.0.1:5173`) to the allowed redirect URLs. Copy `.env.example` to `.env.local` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`, then restart the app. Never put a Supabase service-role key in the browser app or commit `.env.local`.
 
 Email/password accounts and browser sessions use Supabase Auth. Products, workspaces, and sales remain in the local SQLite database. Accounts previously stored only in browser storage are not imported; create a Supabase account to sign in.
+
+## Install on mobile or desktop
+
+The app is installable as a Progressive Web App when served from `localhost` or a secure HTTPS URL. In a supported browser, use **Install app** (desktop/Android) or **Add to Home Screen** (iPhone/iPad Safari). The service worker caches the app shell only; POS API calls and sales data still require a network connection.
+
+## Railway deployment setup
+
+The repository includes a Docker image and Railway configuration for a full-stack demo deployment. Connect this repository to Railway and deploy using the included `railway.json`; this will create a separate deployment URL from the Netlify frontend preview above. Add a Railway volume mounted at `/var/www/html/api/data` so the SQLite database persists across restarts.
+
+Set these service variables in Railway:
+
+- `VITE_SUPABASE_URL`: `https://zuzzutfazlfzanrilixp.supabase.co`
+- `VITE_SUPABASE_ANON_KEY`: the project's publishable/anon key from Supabase; never use the service-role key.
+
+After Railway assigns an HTTPS domain, add that domain to Supabase Auth's site URL and allowed redirect URLs. Railway usage and persistent storage may incur charges; check its current pricing before deploying. These files prepare deployment but do not publish the app or provide a Railway URL.
+
+**Demo-only warning:** the PHP API does not validate Supabase access tokens or staff permissions. A public deployment can expose POS data and allow unauthenticated changes. Do not use real customer, financial, or inventory data until server-side authentication and authorization are implemented.
 
 ## Selling modes
 

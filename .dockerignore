@@ -1,0 +1,13 @@
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+*.local
+node_modules
+dist
+dist-ssr
+api/data/*.db
+api/data/*.sqlite
+api/data/*.sqlite3
+]9.pdf
