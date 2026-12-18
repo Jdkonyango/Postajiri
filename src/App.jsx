@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
 import heroImage from './assets/hero.png'
+import { getSupabaseClient } from './lib/supabase'
 
 const seedProducts = [
   { id: 1, sku: 'MILK-500', name: 'Fresh Milk 500ml', category: 'Beverages', price: 85, cost: 62, stock: 5, barcode: 'MILK-500' },
@@ -89,6 +90,36 @@ const readStoredValue = (storage, key, fallback) => {
     return value === null ? fallback : JSON.parse(value)
   } catch {
     return fallback
+  }
+}
+
+const readUserProfiles = () => {
+  const saved = readStoredValue(localStorage, 'tajiri-user-profiles', null)
+  if (Array.isArray(saved)) return saved
+  const legacy = readStoredValue(localStorage, 'tajiri-users', [])
+  if (!Array.isArray(legacy)) return []
+  const profiles = legacy.map(({ id, name, initials, role, active, pin_hash, email }) => ({
+    id, name, initials, role, active, pin_hash, email,
+  }))
+  localStorage.setItem('tajiri-user-profiles', JSON.stringify(profiles))
+  localStorage.removeItem('tajiri-users')
+  return profiles
+}
+
+const appSessionFromUser = (user, deviceId = 'POS-01') => {
+  const metadata = user.user_metadata || {}
+  const name = metadata.full_name || user.email?.split('@')[0] || 'Operator'
+  const initials = metadata.initials || name.split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase()
+  return {
+    session_id: user.id,
+    user_id: user.id,
+    actor: initials,
+    name,
+    email: user.email || '',
+    role: metadata.role || 'cashier',
+    device_id: deviceId,
+    started_at: new Date().toISOString(),
+    status: 'active',
   }
 }
 
@@ -183,14 +214,12 @@ function App() {
   const [authMode, setAuthMode] = useState('login')
   const [signupMode, setSignupMode] = useState('retail')
   const [authReady, setAuthReady] = useState(false)
-  const [session, setSession] = useState(() => readStoredValue(sessionStorage, 'tajiri-session', null))
+  const [session, setSession] = useState(null)
   const [locked, setLocked] = useState(false)
   const [pin, setPin] = useState('')
   const [authError, setAuthError] = useState('')
-  const [users, setUsers] = useState(() => {
-    const stored = readStoredValue(localStorage, 'tajiri-users', [])
-    return Array.isArray(stored) ? stored : []
-  })
+  const [authMessage, setAuthMessage] = useState('')
+  const [users, setUsers] = useState(readUserProfiles)
   const [failedAttempts, setFailedAttempts] = useState(() => Number(localStorage.getItem('tajiri-failed-attempts') || 0))
   const [lockoutUntil, setLockoutUntil] = useState(() => Number(localStorage.getItem('tajiri-lockout-until') || 0))
   const [overridePin, setOverridePin] = useState('')
@@ -213,21 +242,30 @@ function App() {
 
   useEffect(() => {
     let active = true
-    const prepareUsers = async () => {
-      let stored = JSON.parse(localStorage.getItem('tajiri-users') || '[]')
-      if (!stored.length) {
-        stored = [
-          { id: 'user-owner', name: 'Tajiri Owner', initials: 'TO', role: 'owner', active: true, email: 'owner@tajiripos.local', password_hash: await sha256('owner123'), pin_hash: await sha256('123456') },
-          { id: 'user-jm', name: 'John Mwangi', initials: 'JM', role: 'cashier', active: true, email: 'jm@tajiripos.local', password_hash: await sha256('cashier123'), pin_hash: await sha256('2468') },
-          { id: 'user-ah', name: 'Amina Hassan', initials: 'AH', role: 'manager', active: true, email: 'manager@tajiripos.local', password_hash: await sha256('manager123'), pin_hash: await sha256('1357') },
-        ]
-        localStorage.setItem('tajiri-users', JSON.stringify(stored))
+    let subscription
+    const restoreAuth = async () => {
+      try {
+        const supabase = getSupabaseClient()
+        const authState = supabase.auth.onAuthStateChange((_event, nextSession) => {
+          if (active) setSession(nextSession?.user ? appSessionFromUser(nextSession.user, deviceId) : null)
+        })
+        subscription = authState.data.subscription
+        const { data, error } = await supabase.auth.getSession()
+        if (error) throw error
+        if (active) setSession(data.session?.user ? appSessionFromUser(data.session.user, deviceId) : null)
+      } catch (error) {
+        if (active) setAuthError(error instanceof Error ? error.message : 'Could not connect to Supabase Auth')
+      } finally {
+        if (active) setAuthReady(true)
       }
-      if (active) { setUsers(stored); setAuthReady(true) }
     }
-    prepareUsers()
-    return () => { active = false }
-  }, [])
+    sessionStorage.removeItem('tajiri-session')
+    restoreAuth()
+    return () => {
+      active = false
+      subscription?.unsubscribe()
+    }
+  }, [deviceId])
 
   const notify = message => { setToast(message); setTimeout(() => setToast(''), 2200) }
 
@@ -293,16 +331,12 @@ function App() {
   }
 
   const startSession = (user) => {
-    const next = {
-      session_id: randomId(), user_id: user.id, actor: user.initials,
-      role: user.role, device_id: 'POS-01', started_at: new Date().toISOString(), status: 'active',
-    }
-    sessionStorage.setItem('tajiri-session', JSON.stringify(next))
+    const next = appSessionFromUser(user, deviceId)
     const queue = JSON.parse(localStorage.getItem('tajiri-audit') || '[]')
-    queue.unshift({ event_id: randomId(), timestamp: new Date().toISOString(), event: locked ? 'auth.pin_unlock' : 'auth.login', actor: user.initials, role: user.role, register: 'POS-01', status: 'success' })
+    queue.unshift({ event_id: randomId(), timestamp: new Date().toISOString(), event: locked ? 'auth.pin_unlock' : 'auth.login', actor: next.actor, role: next.role, register: 'POS-01', status: 'success' })
     localStorage.setItem('tajiri-audit', JSON.stringify(queue.slice(0, 500)))
     setSession(next);
-    setLocked(false); setPin(''); setAuthError('')
+    setLocked(false); setPin(''); setAuthError(''); setAuthMessage('')
     setFailedAttempts(0); setLockoutUntil(0)
     localStorage.setItem('tajiri-failed-attempts', '0')
     localStorage.setItem('tajiri-lockout-until', '0')
@@ -326,10 +360,18 @@ function App() {
     }
     const data = new FormData(event.currentTarget)
     const email = String(data.get('email')).trim().toLowerCase()
-    const passwordHash = await sha256(String(data.get('password')))
-    const user = users.find(u => u.email?.toLowerCase() === email && u.password_hash === passwordHash && u.active)
-    if (!user) { recordAuthFailure(); return }
-    startSession(user)
+    const password = String(data.get('password'))
+    setAuthError('')
+    setAuthMessage('')
+    try {
+      const { data: result, error } = await getSupabaseClient().auth.signInWithPassword({ email, password })
+      if (error) throw error
+      if (!result.user) throw new Error('Supabase did not return an authenticated user')
+      startSession(result.user)
+    } catch (error) {
+      if (error instanceof Error && /invalid login credentials/i.test(error.message)) recordAuthFailure()
+      else setAuthError(error instanceof Error ? error.message : 'Sign in failed')
+    }
   }
 
   const signup = async event => {
@@ -341,17 +383,38 @@ function App() {
     const pinCode = String(data.get('managerPin'))
     if (password.length < 10 || !/[a-z]/i.test(password) || !/\d/.test(password)) { setAuthError('Use at least 10 characters with a letter and a number'); return }
     if (!/^\d{4,6}$/.test(pinCode)) { setAuthError('Manager PIN must be 4–6 digits'); return }
-    if (users.some(u => u.email?.toLowerCase() === email)) { setAuthError('This account already exists'); return }
     const pinHash = await sha256(pinCode)
     if (users.some(user => user.pin_hash === pinHash) || ['0000', '000000', '1234', '123456'].includes(pinCode)) {
       setAuthError('Choose a unique PIN that is not a common default')
       return
     }
-    const owner = {
-      id: randomId(), name, initials: 'TO', role: 'owner', active: true,
-      email, password_hash: await sha256(password), pin_hash: pinHash,
-    }
+    setAuthError('')
+    setAuthMessage('')
+    let authData
     try {
+      const initials = name.split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase()
+      const { data, error } = await getSupabaseClient().auth.signUp({
+        email,
+        password,
+        options: {
+          data: { full_name: name, initials, role: 'owner', business_name: name },
+          emailRedirectTo: window.location.origin,
+        },
+      })
+      if (error) throw error
+      if (!data.user) throw new Error('Supabase did not return a new account')
+      if (data.user.identities?.length === 0) throw new Error('This account already exists')
+      authData = data
+
+      const ownerProfile = {
+        id: data.user.id, name, initials, role: 'owner', active: true, email, pin_hash: pinHash,
+      }
+      const nextUsers = [...users.filter(user => user.id !== ownerProfile.id), ownerProfile]
+      localStorage.setItem('tajiri-user-profiles', JSON.stringify(nextUsers))
+      setUsers(nextUsers)
+      localStorage.setItem('tajiri-store', JSON.stringify({ name, currency: 'KSh', vat: 16 }))
+      setBusinessName(name)
+
       const response = await fetch('/api/workspaces.php', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -368,17 +431,17 @@ function App() {
       setActiveWorkspace(selected)
       localStorage.setItem('tajiri-active-workspace', JSON.stringify(selected))
     } catch (error) {
-      setAuthError(error instanceof Error ? `Workspace setup failed: ${error.message}` : 'Workspace setup failed')
+      setAuthError(error instanceof Error ? error.message : 'Account setup failed')
       return
     }
-    const nextUsers = [...users, owner]
-    localStorage.setItem('tajiri-users', JSON.stringify(nextUsers))
-    localStorage.setItem('tajiri-store', JSON.stringify({ name, currency: 'KSh', vat: 16 }))
-    setUsers(nextUsers)
     const queue = JSON.parse(localStorage.getItem('tajiri-audit') || '[]')
-    queue.unshift({ event_id: randomId(), timestamp: new Date().toISOString(), event: 'auth.signup', actor: owner.email, role: 'owner', register: 'POS-01', status: 'success' })
+    queue.unshift({ event_id: randomId(), timestamp: new Date().toISOString(), event: 'auth.signup', actor: email, role: 'owner', register: 'POS-01', status: 'success' })
     localStorage.setItem('tajiri-audit', JSON.stringify(queue.slice(0, 500)))
-    startSession(owner)
+    if (authData.session) startSession(authData.user)
+    else {
+      setAuthMode('login')
+      setAuthMessage('Account created. Check your email to confirm it, then sign in.')
+    }
   }
 
   const unlock = async event => {
@@ -389,15 +452,21 @@ function App() {
     }
     if (!/^\d{4,6}$/.test(pin)) { setAuthError('Enter a 4–6 digit PIN'); return }
     const hash = await sha256(pin)
-    const user = users.find(u => u.active && u.pin_hash === hash)
+    const user = users.find(u => u.active && (u.id === session?.user_id || u.email?.toLowerCase() === session?.email?.toLowerCase()) && u.pin_hash === hash)
     if (!user) { recordAuthFailure(); setPin(''); return }
-    startSession(user)
+    setLocked(false); setPin(''); setAuthError('')
   }
 
-  const logout = () => {
+  const logout = async () => {
     if (cart.length && !window.confirm('Sign out and discard the current sale?')) return
+    try {
+      const { error } = await getSupabaseClient().auth.signOut()
+      if (error) throw error
+    } catch (error) {
+      notify(error instanceof Error ? `Could not sign out: ${error.message}` : 'Could not sign out')
+      return
+    }
     logEvent('auth.logout', { status: 'success' })
-    sessionStorage.removeItem('tajiri-session')
     setSession(null)
     setLocked(false)
     setPin('')
@@ -886,7 +955,7 @@ function App() {
       number: currentOrderNumber,
       customer,
       payment,
-      cashier: users.find(user => user.id === session.user_id)?.name || session.actor,
+      cashier: session.name || session.actor,
       discount: discountValue,
       vat_rate: vatRate,
       tax_inclusive: posSettings.taxInclusive,
@@ -1095,7 +1164,7 @@ function App() {
         <button className="register-home" onClick={() => setView('dashboard')} title="Open dashboard">Tajiri POS <span>| {activeBusinessName} · {activeBranch?.name || 'Main Register'} · {activeBranch?.station_code || 'POS-01'}</span></button>
         <div className="register-header-tools">
           <button className="register-recall" onClick={() => setView('orders')}>◷ Hold/Recall Tickets ({held.length}) <kbd>F4</kbd></button>
-          <span className="register-cashier">♙ Cashier: {users.find(user => user.id === session.user_id)?.name || session.actor}</span>
+          <span className="register-cashier">♙ Cashier: {session.name || session.actor}</span>
           <time>{new Intl.DateTimeFormat('en-KE', { timeZone: 'Africa/Nairobi', hour: 'numeric', minute: '2-digit' }).format(currentTime)}</time>
         </div>
       </header>
@@ -1304,7 +1373,7 @@ function App() {
     return renderDashboard()
   }
 
-  if (!authReady && !session) return <div className={`auth-screen theme-${theme}`}><div className="auth-card"><h1>Preparing register…</h1><p>Loading local business accounts</p></div></div>
+  if (!authReady && !session) return <div className={`auth-screen theme-${theme}`}><div className="auth-card"><h1>Preparing register…</h1><p>Checking Supabase authentication</p></div></div>
 
   if (!session || locked) return (
     <div className={`auth-screen theme-${theme}`} style={{ '--auth-bg': `url(${heroImage})` }}>
@@ -1319,7 +1388,7 @@ function App() {
         <div className="auth-avatar">{session?.actor || 'JM'}</div><small>REGISTER LOCKED</small><h1>Enter your PIN</h1>
         <input className="pin-input" type="password" inputMode="numeric" pattern="[0-9]*" maxLength="6" value={pin} onChange={e => setPin(e.target.value.replace(/\D/g,''))} placeholder="••••" autoFocus />
         {authError && <p className="auth-error">{authError}</p>}<button className="auth-primary" type="submit">Unlock register</button>
-        <button className="auth-link" type="button" onClick={() => { setLocked(false); setSession(null); sessionStorage.removeItem('tajiri-session') }}>Sign in with account</button>
+        <button className="auth-link" type="button" onClick={logout}>Sign in with account</button>
       </form> : <form className="auth-card" onSubmit={authMode === 'signup' ? signup : login}>
         <small>{authMode === 'signup' ? 'CREATE BUSINESS ACCOUNT' : 'WELCOME BACK'}</small>
         <h1>{authMode === 'signup' ? 'Set up Tajiri POS' : 'Sign in to your store'}</h1>
@@ -1327,12 +1396,13 @@ function App() {
           <label>Business name<input name="business" placeholder="Tajiri Minimart" required /></label>
           <fieldset className="selling-mode-picker"><legend>What are you selling?</legend><div>{sellingModes.map(mode => <button type="button" key={mode.id} className={signupMode === mode.id ? 'selected' : ''} onClick={() => setSignupMode(mode.id)}><strong>{mode.label}</strong><small>{mode.profile}</small></button>)}</div></fieldset>
         </>}
-        <label>Email<input name="email" type="email" placeholder="owner@tajiripos.local" defaultValue={authMode === 'login' ? 'owner@tajiripos.local' : ''} required /></label>
-        <label>Password<input name="password" type="password" placeholder={authMode === 'signup' ? 'At least 10 characters' : 'Enter password'} defaultValue={authMode === 'login' ? 'owner123' : ''} required /></label>
+        <label>Email<input name="email" type="email" placeholder="you@example.com" autoComplete="email" required /></label>
+        <label>Password<input name="password" type="password" placeholder={authMode === 'signup' ? 'At least 10 characters' : 'Enter password'} autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'} required /></label>
         {authMode === 'signup' && <label>Manager PIN<input name="managerPin" inputMode="numeric" maxLength="6" placeholder="4–6 digits" required /></label>}
         {authError && <p className="auth-error">{authError}</p>}<button className="auth-primary" type="submit">{authMode === 'signup' ? 'Create account' : 'Sign in'}</button>
-        <button className="auth-link" type="button" onClick={() => { setAuthError(''); setAuthMode(authMode === 'signup' ? 'login' : 'signup') }}>{authMode === 'signup' ? 'Already have an account? Sign in' : 'New owner? Create a business account'}</button>
-        {authMode === 'login' && <div className="demo-users"><span>Demo: Owner owner123 / Cashier cashier123 / Manager manager123</span><span>Cashier PIN: 2468 • Manager PIN: 1357</span></div>}
+        {authMessage && <p className="auth-message">{authMessage}</p>}
+        <button className="auth-link" type="button" onClick={() => { setAuthError(''); setAuthMessage(''); setAuthMode(authMode === 'signup' ? 'login' : 'signup') }}>{authMode === 'signup' ? 'Already have an account? Sign in' : 'New owner? Create a business account'}</button>
+        {authMode === 'login' && <div className="demo-users"><span>Sign in with your Supabase account, or create a business account.</span></div>}
       </form>}
     </div>
   )
@@ -1345,7 +1415,7 @@ function App() {
         <button className="nav" onClick={logout}><span>↪</span><b>Sign out</b></button>
         <div className="profile profile-lock" onClick={() => { logEvent('auth.pin_lock', { status: 'locked' }); lockScreen('Register locked') }}>
           <div className="avatar">{session.actor}</div>
-          <div><strong>{session.actor === 'JM' ? 'John Mwangi' : users.find(u => u.id === session.user_id)?.name || 'Operator'}</strong><small>{session.role || 'Operator'} • POS-01</small></div>
+          <div><strong>{session.name || 'Operator'}</strong><small>{session.role || 'Operator'} • POS-01</small></div>
         </div>
       </div>
     </aside>

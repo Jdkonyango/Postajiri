@@ -5446,3 +5446,10 @@
     padding: 5px 12px;
   }
 }
+
+.auth-message {
+  color: #86efac;
+  font-size: 11px;
+  line-height: 1.5;
+  margin: 10px 0 0;
+}
