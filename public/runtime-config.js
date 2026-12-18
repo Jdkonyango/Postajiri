@@ -1,0 +1,1 @@
+window.__TAJIRI_RUNTIME_CONFIG__ = window.__TAJIRI_RUNTIME_CONFIG__ || {}
