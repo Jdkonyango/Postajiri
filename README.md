@@ -2,7 +2,7 @@
 
 ## Live preview
 
-[Open Tajiri POS](https://tajirii-pos.netlify.app/). This Netlify preview currently serves the frontend only: Supabase environment variables are not configured, and the PHP API is not deployed there, so sign-in and POS data operations are unavailable. To enable Supabase sign-in on Netlify, add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` under the site's environment variables and redeploy. This does not provide the missing PHP API; use the full-stack Railway setup below for POS data operations.
+[Open Tajiri POS](https://jdkonyango.github.io/Postajiri/). This static site uses Supabase for authentication and POS data. The local PHP/SQLite fallback is not hosted there.
 
 ## Run locally
 
@@ -21,7 +21,7 @@ Without Supabase environment variables, the app uses the local PHP/SQLite API an
 
 Create a Supabase project, enable the Email provider, and add the app's local URL (`http://127.0.0.1:5173`) to the allowed redirect URLs. Copy `.env.example` to `.env.local` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`, then restart the app. Never put a Supabase service-role key in the browser app or commit `.env.local`.
 
-Email/password accounts and browser sessions use Supabase Auth. Products, workspaces, and sales remain in the local SQLite database. Accounts previously stored only in browser storage are not imported; create a Supabase account to sign in.
+Email/password accounts and browser sessions use Supabase Auth. When Supabase is configured, projects, branches, products, inventory, and sales use the Supabase database and its row-level security policies. Without Supabase configuration, the app falls back to local PHP/SQLite and browser-local demo accounts; that mode is for local testing only. Accounts previously stored only in browser storage are not imported; create a Supabase account to sign in.
 
 Project owners can create and manage manager and cashier sign-in accounts from **Employees**. This requires Supabase Auth, the `project_members` table from `supabase/schema.sql`, and the `manage-employees` Edge Function:
 
@@ -31,22 +31,27 @@ supabase functions deploy manage-employees
 
 The function verifies the signed-in project owner before using the server-side Supabase service role. Never place the service-role key in the frontend or commit it. New accounts receive an admin-set temporary password and must change it at first sign-in. Inactive accounts are banned from new sign-ins; an already-issued access token can remain valid until it expires. Deleting an account removes its project membership and only deletes the Auth user if no other project memberships remain. Local demo mode cannot provision employee sign-in accounts. The selected branch is the employee's default location; current project membership policies do not enforce branch-level access.
 
+## Oracle Cloud VM hosting
+
+The Oracle deployment serves the built frontend through Nginx and Caddy HTTPS. The app talks directly to Supabase for authentication and POS data. The PHP/SQLite API is not included in this image, so it cannot be exposed accidentally.
+
+Create an Ubuntu VM with an Always Free-eligible shape in your tenancy and region. Attach a public IP, add your SSH public key (keep the private key on your computer), and allow inbound TCP ports 22, 80, and 443 in the VM's network security rules. Free-shape availability and quotas vary by region.
+
+On the VM, install Docker Engine with the Compose plugin, clone this repository, copy `.env.oracle.example` to `.env`, set `SITE_DOMAIN` to a hostname pointing at the VM (for example, `<public-ip>.nip.io`), and set `VITE_SUPABASE_ANON_KEY` to the project's publishable/anon key. Never use the service-role key. Allow inbound TCP ports 80 and 443 in the VM firewall. Then run:
+
+```sh
+docker compose -f compose.oracle.yaml up -d --build
+```
+
+Caddy obtains and renews the HTTPS certificate automatically. Add the final HTTPS hostname to Supabase Auth's Site URL and Redirect URLs. The Supabase publishable key is browser-visible by design; access control must remain in Auth and database policies.
+
 ## Install on mobile or desktop
 
 The app is installable as a Progressive Web App when served from `localhost` or a secure HTTPS URL. In a supported browser, use **Install app** (desktop/Android) or **Add to Home Screen** (iPhone/iPad Safari). The service worker caches the app shell only; POS API calls and sales data still require a network connection.
 
-## Railway deployment setup
+## Legacy full-stack demo
 
-The repository includes a Docker image and Railway configuration for a full-stack demo deployment. Connect this repository to Railway and deploy using the included `railway.json`; this will create a separate deployment URL from the Netlify frontend preview above. Add a Railway volume mounted at `/var/www/html/api/data` so the SQLite database persists across restarts.
-
-Set these service variables in Railway:
-
-- `VITE_SUPABASE_URL`: `https://zuzzutfazlfzanrilixp.supabase.co`
-- `VITE_SUPABASE_ANON_KEY`: the project's publishable/anon key from Supabase; never use the service-role key.
-
-After Railway assigns an HTTPS domain, add that domain to Supabase Auth's site URL and allowed redirect URLs. Railway usage and persistent storage may incur charges; check its current pricing before deploying. These files prepare deployment but do not publish the app or provide a Railway URL.
-
-**Demo-only warning:** the PHP API does not validate Supabase access tokens or staff permissions. A public deployment can expose POS data and allow unauthenticated changes. Do not use real customer, financial, or inventory data until server-side authentication and authorization are implemented.
+The repository retains a Docker/Railway setup that includes the local PHP/SQLite API. That API does not validate Supabase access tokens or staff permissions and must not be exposed publicly or used with real customer, financial, or inventory data. Use the Oracle static deployment above for public hosting; it omits the PHP API and uses Supabase Auth and row-level security.
 
 ## Selling modes
 
