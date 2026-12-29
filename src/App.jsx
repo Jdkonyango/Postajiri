@@ -484,7 +484,7 @@ function App() {
         password,
         options: {
           data: { full_name: name, initials, role: 'owner', business_name: name, selling_mode: signupMode },
-          emailRedirectTo: window.location.origin,
+          emailRedirectTo: new URL(import.meta.env.BASE_URL, window.location.origin).toString(),
         },
       })
       if (error) throw error
