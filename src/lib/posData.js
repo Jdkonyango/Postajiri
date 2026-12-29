@@ -1,0 +1,255 @@
+import { getSupabaseClient, isSupabaseConfigured } from './supabase'
+
+const client = () => getSupabaseClient()
+const shouldUseLocalApi = () => !isSupabaseConfigured()
+
+const apiHeaders = (projectId, branchId, extra = {}) => ({
+  ...(projectId ? { 'X-Tajiri-Project': projectId } : {}),
+  ...(branchId ? { 'X-Tajiri-Branch': branchId } : {}),
+  ...extra,
+})
+
+const apiRequest = async (url, options = {}) => {
+  const response = await fetch(url, options)
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(data.message || `POS request failed (${response.status})`)
+  return data
+}
+
+const unwrap = ({ data, error }) => {
+  if (error) throw error
+  return data
+}
+
+export async function listWorkspaces() {
+  if (shouldUseLocalApi()) {
+    const data = await apiRequest('/api/workspaces.php')
+    return data.projects
+  }
+  const data = unwrap(await client()
+    .from('projects')
+    .select('id,name,currency,vat_rate,tax_inclusive,branches(id,name,station_code,settings)')
+    .order('name'))
+  return data.map(project => ({ ...project, branches: project.branches || [] }))
+}
+
+export async function ensureInitialWorkspace(name, sellingMode) {
+  if (shouldUseLocalApi()) {
+    return apiRequest('/api/workspaces.php', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'project', name, branch_name: 'Main Branch', station_code: 'POS-01', selling_mode: sellingMode }),
+    })
+  }
+  return unwrap(await client().rpc('ensure_initial_workspace', {
+    p_name: name,
+    p_selling_mode: sellingMode,
+  }))
+}
+
+export async function createWorkspace({ type, name, project_id, branch_name, station_code, selling_mode }) {
+  if (shouldUseLocalApi()) {
+    return apiRequest('/api/workspaces.php', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type, name, project_id, branch_name, station_code, selling_mode }),
+    })
+  }
+  return unwrap(await client().rpc('create_workspace', {
+    p_type: type,
+    p_name: name,
+    p_project_id: project_id || null,
+    p_branch_name: branch_name || 'Main Branch',
+    p_station_code: station_code || null,
+    p_selling_mode: selling_mode || 'retail',
+  }))
+}
+
+export async function updateWorkspaceSettings({
+  projectId,
+  branchId,
+  projectName,
+  vatRate,
+  taxInclusive,
+  branchSettings,
+}) {
+  if (shouldUseLocalApi()) {
+    return apiRequest('/api/workspaces.php', {
+      method: 'PUT',
+      headers: apiHeaders(projectId, branchId, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ project_name: projectName, vat_rate: vatRate, tax_inclusive: taxInclusive, branch_settings: branchSettings }),
+    })
+  }
+  return unwrap(await client().rpc('update_workspace_settings', {
+    p_project_id: projectId,
+    p_branch_id: branchId,
+    p_project_name: projectName,
+    p_vat_rate: vatRate,
+    p_tax_inclusive: taxInclusive,
+    p_branch_settings: branchSettings,
+  }))
+}
+
+export async function listBranchProducts(projectId, branchId) {
+  if (shouldUseLocalApi()) {
+    const data = await apiRequest('/api/products.php', { headers: apiHeaders(projectId, branchId) })
+    return data.products
+  }
+  const { data, error } = await client()
+    .from('branch_products')
+    .select('price,cost,stock,product:products!inner(id,sku,name,category,barcode,tax_rate)')
+    .eq('project_id', projectId)
+    .eq('branch_id', branchId)
+    .order('name', { referencedTable: 'products' })
+
+  if (error) throw error
+  return data.map(row => ({
+    id: row.product.id,
+    sku: row.product.sku || '',
+    name: row.product.name,
+    category: row.product.category,
+    price: Number(row.price),
+    cost: Number(row.cost),
+    taxRate: row.product.tax_rate === null ? null : Number(row.product.tax_rate),
+    stock: Number(row.stock),
+    barcode: row.product.barcode || '',
+    linked: true,
+  }))
+}
+
+export async function listCatalogProducts(projectId, branchId) {
+  if (shouldUseLocalApi()) {
+    const data = await apiRequest('/api/products.php?catalog=1', { headers: apiHeaders(projectId, branchId) })
+    return data.products
+  }
+  const [products, branchProducts] = await Promise.all([
+    client().from('products')
+      .select('id,sku,name,category,price,cost,tax_rate,barcode')
+      .eq('project_id', projectId)
+      .order('name'),
+    client().from('branch_products')
+      .select('product_id,price,cost,stock')
+      .eq('project_id', projectId)
+      .eq('branch_id', branchId),
+  ])
+  if (products.error) throw products.error
+  if (branchProducts.error) throw branchProducts.error
+
+  const linked = new Map(branchProducts.data.map(row => [row.product_id, row]))
+  return products.data.map(product => {
+    const branchProduct = linked.get(product.id)
+    return {
+      id: product.id,
+      sku: product.sku || '',
+      name: product.name,
+      category: product.category,
+      price: Number(branchProduct?.price ?? product.price),
+      cost: Number(branchProduct?.cost ?? product.cost),
+      taxRate: product.tax_rate === null ? null : Number(product.tax_rate),
+      stock: Number(branchProduct?.stock ?? 0),
+      barcode: product.barcode || '',
+      linked: Boolean(branchProduct),
+    }
+  })
+}
+
+export async function saveBranchProduct(projectId, branchId, product, isNew) {
+  if (shouldUseLocalApi()) {
+    return apiRequest('/api/products.php', {
+      method: isNew ? 'POST' : 'PUT',
+      headers: apiHeaders(projectId, branchId, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        ...product,
+        id: String(product.id),
+        tax_rate: product.tax_rate ?? product.taxRate ?? null,
+      }),
+    })
+  }
+  return unwrap(await client().rpc('save_branch_product', {
+    p_project_id: projectId,
+    p_branch_id: branchId,
+    p_product: {
+      ...product,
+      id: String(product.id),
+      tax_rate: product.tax_rate ?? product.taxRate ?? null,
+    },
+    p_is_new: isNew,
+  }))
+}
+
+export async function deleteBranchProduct(projectId, branchId, productId) {
+  if (shouldUseLocalApi()) {
+    return apiRequest('/api/products.php', {
+      method: 'DELETE',
+      headers: apiHeaders(projectId, branchId, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ id: String(productId) }),
+    })
+  }
+  const { data, error } = await client()
+    .from('branch_products')
+    .delete()
+    .eq('project_id', projectId)
+    .eq('branch_id', branchId)
+    .eq('product_id', String(productId))
+    .select('product_id')
+  if (error) throw error
+  if (!data.length) throw new Error('Product not found')
+}
+
+export async function listSales(projectId, branchId, projectScope = false) {
+  if (shouldUseLocalApi()) {
+    const data = await apiRequest(`/api/sales.php${projectScope ? '?scope=project' : ''}`, {
+      headers: apiHeaders(projectId, branchId),
+    })
+    return data.sales
+  }
+  let query = client()
+    .from('sales')
+    .select('*,items:sale_items(product_id,name,quantity,price,cost_at_sale,tax_rate,subtotal,is_custom),branch:branches(name)')
+    .eq('project_id', projectId)
+    .order('number', { ascending: false })
+    .limit(projectScope ? 2000 : 500)
+
+  if (!projectScope) query = query.eq('branch_id', branchId)
+
+  const data = unwrap(await query)
+  return data.map(sale => ({
+    ...sale,
+    branch_name: sale.branch?.name || '',
+    items: sale.items || [],
+  }))
+}
+
+export async function completeSale(projectId, branchId, sale) {
+  if (shouldUseLocalApi()) {
+    const data = await apiRequest('/api/sales.php', {
+      method: 'POST',
+      headers: apiHeaders(projectId, branchId, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify(sale),
+    })
+    return data
+  }
+  return unwrap(await client().rpc('complete_sale', {
+    p_project_id: projectId,
+    p_branch_id: branchId,
+    p_sale: sale,
+  }))
+}
+
+export function subscribeToBranchInventory(branchId, onChange, onStatus) {
+  if (shouldUseLocalApi()) return null
+  return client()
+    .channel(`branch-inventory-${branchId}`)
+    .on('postgres_changes', {
+      event: '*',
+      schema: 'public',
+      table: 'branch_products',
+      filter: `branch_id=eq.${branchId}`,
+    }, onChange)
+    .subscribe(onStatus)
+}
+
+export async function removeInventorySubscription(channel) {
+  if (!channel) return
+  await client().removeChannel(channel)
+}

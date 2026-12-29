@@ -15,11 +15,21 @@ npm.cmd start
 
 The register runs at `http://127.0.0.1:5173/`. The PHP API runs on port 8080 and stores its SQLite database at `api/data/tajiri.db`. Alternatively, start the services separately with `npm.cmd run api` and `npm.cmd run dev`.
 
+Without Supabase environment variables, the app uses the local PHP/SQLite API and browser-local demo accounts. This is suitable for local testing only.
+
 ## Supabase authentication
 
 Create a Supabase project, enable the Email provider, and add the app's local URL (`http://127.0.0.1:5173`) to the allowed redirect URLs. Copy `.env.example` to `.env.local` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`, then restart the app. Never put a Supabase service-role key in the browser app or commit `.env.local`.
 
 Email/password accounts and browser sessions use Supabase Auth. Products, workspaces, and sales remain in the local SQLite database. Accounts previously stored only in browser storage are not imported; create a Supabase account to sign in.
+
+Project owners can create and manage manager and cashier sign-in accounts from **Employees**. This requires Supabase Auth, the `project_members` table from `supabase/schema.sql`, and the `manage-employees` Edge Function:
+
+```powershell
+supabase functions deploy manage-employees
+```
+
+The function verifies the signed-in project owner before using the server-side Supabase service role. Never place the service-role key in the frontend or commit it. New accounts receive an admin-set temporary password and must change it at first sign-in. Inactive accounts are banned from new sign-ins; an already-issued access token can remain valid until it expires. Deleting an account removes its project membership and only deletes the Auth user if no other project memberships remain. Local demo mode cannot provision employee sign-in accounts. The selected branch is the employee's default location; current project membership policies do not enforce branch-level access.
 
 ## Install on mobile or desktop
 

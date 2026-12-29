@@ -114,7 +114,8 @@ grid.addEventListener('click',e=>{
   const product=products.find(p=>p.id===Number(card.dataset.id));
   const existing=cart.find(item=>item.id===product.id);
   if(existing&&existing.qty>=product.stock)return showToast(`Only ${product.stock} available`);
-  existing?existing.qty++:cart.push({...product,qty:1});
+  if(existing) existing.qty++
+  else cart.push({...product,qty:1});
   renderCart();showToast(`${product.name} added to order`);
 });
 
@@ -140,7 +141,8 @@ searchInput.addEventListener('keydown',e=>{
   if(!exact) return showToast(q ? 'Barcode not found' : 'Enter a search term or barcode');
   const existing = cart.find(item => item.id === exact.id);
   if(existing && existing.qty >= exact.stock) return showToast(`Only ${exact.stock} available`);
-  existing ? existing.qty++ : cart.push({...exact, qty:1});
+  if(existing) existing.qty++
+  else cart.push({...exact, qty:1});
   searchInput.value = '';
   renderProducts();
   renderCart();

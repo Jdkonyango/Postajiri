@@ -1,23 +1,28 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
 import heroImage from './assets/hero.png'
-import { getSupabaseClient } from './lib/supabase'
-
-const seedProducts = [
-  { id: 1, sku: 'MILK-500', name: 'Fresh Milk 500ml', category: 'Beverages', price: 85, cost: 62, stock: 5, barcode: 'MILK-500' },
-  { id: 2, sku: 'SODA-500', name: 'Soda 500ml', category: 'Beverages', price: 100, cost: 72, stock: 3, barcode: 'SODA-500' },
-  { id: 3, sku: 'BREAD-1', name: 'Fresh Bread', category: 'Groceries', price: 65, cost: 48, stock: 3, barcode: 'BREAD-1' },
-  { id: 4, sku: 'COF-RST', name: 'Roasted Coffee', category: 'Beverages', price: 450, cost: 310, stock: 1, barcode: 'COF-RST' },
-  { id: 5, name: 'Chocolate Bar', category: 'Snacks', price: 120, cost: 82, stock: 32, barcode: '616100000005' },
-  { id: 6, sku: 'BAN-1KG', name: 'Banana 1kg', category: 'Groceries', price: 95, cost: 70, stock: 1, barcode: 'BAN-1KG' },
-  { id: 7, name: 'Potato Crisps', category: 'Snacks', price: 150, cost: 105, stock: 15, barcode: '616100000007' },
-  { id: 8, sku: 'RICE-2KG', name: 'White Rice 2kg', category: 'Groceries', price: 380, cost: 310, stock: 0, barcode: 'RICE-2KG' },
-  { id: 9, sku: 'OIL-1L', name: 'Cooking Oil 1L', category: 'Groceries', price: 320, cost: 260, stock: 0, barcode: 'OIL-1L' },
-  { id: 10, sku: 'SUG-1KG', name: 'Sugar 1kg', category: 'Groceries', price: 180, cost: 145, stock: 1, barcode: 'SUG-1KG' },
-  { id: 11, name: 'Biscuits', category: 'Snacks', price: 110, cost: 78, stock: 26, barcode: '616100000011' },
-  { id: 12, sku: 'HW-STD', name: 'Hand Wash', category: 'Personal care', price: 210, cost: 155, stock: 0, barcode: 'HW-STD' },
-  { id: 13, sku: 'MAIZE-2KG', name: 'Maize Flour 2kg', category: 'Groceries', price: 145, cost: 115, stock: 1, barcode: 'MAIZE-2KG' },
-]
+import { getSupabaseClient, isSupabaseConfigured } from './lib/supabase'
+import {
+  completeEmployeePasswordChange,
+  createEmployeeAccount,
+  deleteEmployeeAccount,
+  listEmployeeAccounts,
+  updateEmployeeAccount,
+} from './lib/employeeAccounts'
+import {
+  completeSale as completeSaleInCloud,
+  createWorkspace,
+  deleteBranchProduct,
+  ensureInitialWorkspace,
+  listBranchProducts,
+  listCatalogProducts,
+  listSales,
+  listWorkspaces,
+  removeInventorySubscription,
+  saveBranchProduct,
+  subscribeToBranchInventory,
+  updateWorkspaceSettings,
+} from './lib/posData'
 
 const nav = [
   ['sales', '▦', 'Sales'], ['dashboard', '⌁', 'Dashboard'], ['orders', '≡', 'Orders'],
@@ -98,8 +103,8 @@ const readUserProfiles = () => {
   if (Array.isArray(saved)) return saved
   const legacy = readStoredValue(localStorage, 'tajiri-users', [])
   if (!Array.isArray(legacy)) return []
-  const profiles = legacy.map(({ id, name, initials, role, active, pin_hash, email }) => ({
-    id, name, initials, role, active, pin_hash, email,
+  const profiles = legacy.map(({ id, name, initials, role, active, pin_hash, password_hash, email }) => ({
+    id, name, initials, role, active, pin_hash, password_hash, email,
   }))
   localStorage.setItem('tajiri-user-profiles', JSON.stringify(profiles))
   localStorage.removeItem('tajiri-users')
@@ -108,6 +113,7 @@ const readUserProfiles = () => {
 
 const appSessionFromUser = (user, deviceId = 'POS-01') => {
   const metadata = user.user_metadata || {}
+  const appMetadata = user.app_metadata || {}
   const name = metadata.full_name || user.email?.split('@')[0] || 'Operator'
   const initials = metadata.initials || name.split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase()
   return {
@@ -116,7 +122,12 @@ const appSessionFromUser = (user, deviceId = 'POS-01') => {
     actor: initials,
     name,
     email: user.email || '',
-    role: metadata.role || 'cashier',
+    role: appMetadata.role || metadata.role || 'cashier',
+    project_id: appMetadata.project_id || '',
+    branch_id: appMetadata.branch_id || '',
+    must_change_password: appMetadata.must_change_password === true,
+    business_name: metadata.business_name || name,
+    selling_mode: metadata.selling_mode || 'retail',
     device_id: deviceId,
     started_at: new Date().toISOString(),
     status: 'active',
@@ -136,7 +147,7 @@ function App() {
     }
   })
   const [workspaceReady, setWorkspaceReady] = useState(false)
-  const [products, setProducts] = useState(seedProducts)
+  const [products, setProducts] = useState([])
   const [cart, setCart] = useState([])
   const [query, setQuery] = useState('')
   const [searchIndex, setSearchIndex] = useState(0)
@@ -204,13 +215,11 @@ function App() {
   const [workspaceFormType, setWorkspaceFormType] = useState('project')
   const [workspaceError, setWorkspaceError] = useState('')
   const [customer, setCustomer] = useState('Walk-in customer')
-  const [employees, setEmployees] = useState(() => {
-    const stored = readStoredValue(localStorage, 'tajiri-employees', null)
-    return Array.isArray(stored) ? stored : [
-      { name: 'John Mwangi', role: 'Cashier', branch: 'Nairobi HQ', status: 'Active' },
-      { name: 'Amina Hassan', role: 'Manager', branch: 'Westlands', status: 'Active' },
-    ]
-  })
+  const [employees, setEmployees] = useState([])
+  const [employeesLoadedProject, setEmployeesLoadedProject] = useState('')
+  const [employeesError, setEmployeesError] = useState('')
+  const [employeeSaving, setEmployeeSaving] = useState(false)
+  const [passwordChangeError, setPasswordChangeError] = useState('')
   const [authMode, setAuthMode] = useState('login')
   const [signupMode, setSignupMode] = useState('retail')
   const [authReady, setAuthReady] = useState(false)
@@ -244,6 +253,12 @@ function App() {
     let active = true
     let subscription
     const restoreAuth = async () => {
+      if (!isSupabaseConfigured()) {
+        const stored = readStoredValue(localStorage, 'tajiri-local-session', null)
+        if (active) setSession(stored && typeof stored === 'object' ? stored : null)
+        if (active) setAuthReady(true)
+        return
+      }
       try {
         const supabase = getSupabaseClient()
         const authState = supabase.auth.onAuthStateChange((_event, nextSession) => {
@@ -271,7 +286,7 @@ function App() {
 
   const openSettings = () => {
     setSettingsTab('register')
-    setSettingsAdminUnlocked(false)
+    setSettingsAdminUnlocked(isSupabaseConfigured() && String(session?.role).toLowerCase() === 'manager')
     setSettingsPin('')
     setSettingsError('')
     setModal({ type: 'settings' })
@@ -332,6 +347,19 @@ function App() {
 
   const startSession = (user) => {
     const next = appSessionFromUser(user, deviceId)
+    setWorkspaceReady(false)
+    setEmployees([])
+    setEmployeesLoadedProject('')
+    setEmployeesError('')
+    if (!isSupabaseConfigured()) {
+      next.role = String(user.role || 'owner').toLowerCase()
+      next.name = user.name || user.business_name || next.name
+      next.actor = user.initials || next.actor
+      next.email = user.email || next.email
+      next.business_name = user.business_name || user.name || 'Tajiri POS'
+      next.selling_mode = user.selling_mode || next.selling_mode
+      localStorage.setItem('tajiri-local-session', JSON.stringify(next))
+    }
     const queue = JSON.parse(localStorage.getItem('tajiri-audit') || '[]')
     queue.unshift({ event_id: randomId(), timestamp: new Date().toISOString(), event: locked ? 'auth.pin_unlock' : 'auth.login', actor: next.actor, role: next.role, register: 'POS-01', status: 'success' })
     localStorage.setItem('tajiri-audit', JSON.stringify(queue.slice(0, 500)))
@@ -363,6 +391,28 @@ function App() {
     const password = String(data.get('password'))
     setAuthError('')
     setAuthMessage('')
+    if (!isSupabaseConfigured()) {
+      const profile = users.find(user => user.active && user.email?.toLowerCase() === email)
+      if (!profile) {
+        recordAuthFailure()
+        return
+      }
+      if (!profile.password_hash) {
+        setAuthError('This local account has no password credentials. Create a new account.')
+        return
+      }
+      const passwordHash = await sha256(password)
+      if (profile.password_hash !== passwordHash) {
+        recordAuthFailure()
+        return
+      }
+      startSession({
+        id: profile.id,
+        email: profile.email,
+        user_metadata: { full_name: profile.name, initials: profile.initials, role: profile.role, business_name: readStoredValue(localStorage, 'tajiri-store', {}).name || profile.name, selling_mode: posSettings.sellingMode },
+      })
+      return
+    }
     try {
       const { data: result, error } = await getSupabaseClient().auth.signInWithPassword({ email, password })
       if (error) throw error
@@ -371,6 +421,30 @@ function App() {
     } catch (error) {
       if (error instanceof Error && /invalid login credentials/i.test(error.message)) recordAuthFailure()
       else setAuthError(error instanceof Error ? error.message : 'Sign in failed')
+    }
+  }
+
+  const changeTemporaryPassword = async event => {
+    event.preventDefault()
+    const data = new FormData(event.currentTarget)
+    const password = String(data.get('newPassword') || '')
+    if (password.length < 10 || !/[a-z]/i.test(password) || !/\d/.test(password)) {
+      setPasswordChangeError('Use at least 10 characters with a letter and a number')
+      return
+    }
+
+    setPasswordChangeError('')
+    try {
+      const supabase = getSupabaseClient()
+      const { error } = await supabase.auth.updateUser({ password })
+      if (error) throw error
+      await completeEmployeePasswordChange()
+      const { data: userData, error: userError } = await supabase.auth.getUser()
+      if (userError) throw userError
+      if (!userData.user) throw new Error('Your updated account could not be verified')
+      setSession(appSessionFromUser(userData.user, deviceId))
+    } catch (error) {
+      setPasswordChangeError(error instanceof Error ? error.message : 'Password update failed')
     }
   }
 
@@ -390,6 +464,18 @@ function App() {
     }
     setAuthError('')
     setAuthMessage('')
+    if (!isSupabaseConfigured()) {
+      const passwordHash = await sha256(password)
+      const user = { id: randomId(), email, name, initials: name.split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase(), role: 'owner', active: true, pin_hash: pinHash, password_hash: passwordHash, selling_mode: signupMode }
+      const nextUsers = [...users.filter(existing => existing.email?.toLowerCase() !== email), user]
+      localStorage.setItem('tajiri-user-profiles', JSON.stringify(nextUsers))
+      setUsers(nextUsers)
+      localStorage.setItem('tajiri-store', JSON.stringify({ name, currency: 'KSh', vat: 16 }))
+      setBusinessName(name)
+      startSession(user)
+      setAuthMessage('Local account created')
+      return
+    }
     let authData
     try {
       const initials = name.split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase()
@@ -397,7 +483,7 @@ function App() {
         email,
         password,
         options: {
-          data: { full_name: name, initials, role: 'owner', business_name: name },
+          data: { full_name: name, initials, role: 'owner', business_name: name, selling_mode: signupMode },
           emailRedirectTo: window.location.origin,
         },
       })
@@ -414,22 +500,6 @@ function App() {
       setUsers(nextUsers)
       localStorage.setItem('tajiri-store', JSON.stringify({ name, currency: 'KSh', vat: 16 }))
       setBusinessName(name)
-
-      const response = await fetch('/api/workspaces.php', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type: 'project', name, branch_name: 'Branch 01', station_code: 'POS-01', selling_mode: signupMode }),
-      })
-      const result = await response.json()
-      if (!response.ok) throw new Error(result.message || 'Could not create the first project')
-      const listResponse = await fetch('/api/workspaces.php')
-      const listData = await listResponse.json()
-      if (!listResponse.ok) throw new Error(listData.message || 'Could not load the new project')
-      setWorkspaces(listData.projects)
-      const selected = { projectId: result.project_id, branchId: result.branch_id }
-      setPosSettingsByBranch(current => ({ ...current, [selected.branchId]: normalizePosSettings({ ...current[selected.branchId], sellingMode: signupMode }) }))
-      setActiveWorkspace(selected)
-      localStorage.setItem('tajiri-active-workspace', JSON.stringify(selected))
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : 'Account setup failed')
       return
@@ -459,15 +529,23 @@ function App() {
 
   const logout = async () => {
     if (cart.length && !window.confirm('Sign out and discard the current sale?')) return
-    try {
-      const { error } = await getSupabaseClient().auth.signOut()
-      if (error) throw error
-    } catch (error) {
-      notify(error instanceof Error ? `Could not sign out: ${error.message}` : 'Could not sign out')
-      return
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await getSupabaseClient().auth.signOut()
+        if (error) throw error
+      } catch (error) {
+        notify(error instanceof Error ? `Could not sign out: ${error.message}` : 'Could not sign out')
+        return
+      }
+    } else {
+      localStorage.removeItem('tajiri-local-session')
     }
     logEvent('auth.logout', { status: 'success' })
     setSession(null)
+    setWorkspaceReady(false)
+    setEmployees([])
+    setEmployeesLoadedProject('')
+    setEmployeesError('')
     setLocked(false)
     setPin('')
     setAuthError('')
@@ -508,6 +586,7 @@ function App() {
 
   const activeProject = workspaces.find(project => project.id === activeWorkspace.projectId)
   const activeBranch = activeProject?.branches.find(branch => branch.id === activeWorkspace.branchId)
+  const canManageEmployees = ['owner', 'admin'].includes(String(session?.role || '').toLowerCase())
   const vatRate = Number(activeBranch?.settings?.vatRate ?? activeProject?.vat_rate ?? 16)
   const activeBusinessName = activeProject?.name || businessName
   const activeSellingMode = sellingModes.find(mode => mode.id === posSettings.sellingMode) || sellingModes[0]
@@ -523,10 +602,8 @@ function App() {
   }, 0)
   const total = posSettings.taxInclusive ? taxable : taxable + tax
   const paymentMethods = posSettings.enabledTenders.filter(method => tenderTypes.includes(method))
-  const contextHeaders = () => ({
-    'X-Tajiri-Project': activeWorkspace.projectId,
-    'X-Tajiri-Branch': activeWorkspace.branchId,
-  })
+  const employeeUserId = session?.user_id
+  const employeesLoading = workspaceReady && isSupabaseConfigured() && employeesLoadedProject !== activeWorkspace.projectId
 
   useEffect(() => {
     localStorage.setItem('tajiri-theme', theme)
@@ -535,10 +612,6 @@ function App() {
   useEffect(() => {
     localStorage.setItem('tajiri-held-orders-by-branch', JSON.stringify(heldByBranch))
   }, [heldByBranch])
-
-  useEffect(() => {
-    localStorage.setItem('tajiri-employees', JSON.stringify(employees))
-  }, [employees])
 
   useEffect(() => {
     localStorage.setItem('tajiri-next-order-number', String(currentOrderNumber))
@@ -559,18 +632,30 @@ function App() {
 
   useEffect(() => {
     let active = true
+    if (!authReady || !session) {
+      return () => { active = false }
+    }
     const loadWorkspaces = async () => {
       try {
-        const response = await fetch('/api/workspaces.php')
-        const data = await response.json()
-        if (!response.ok || !Array.isArray(data.projects) || data.projects.length === 0) {
-          throw new Error(data.message || 'No projects are configured')
+        let projects = await listWorkspaces()
+        if (projects.length === 0) {
+          await ensureInitialWorkspace(
+            session.business_name || session.name || 'Tajiri POS',
+            session.selling_mode || 'retail',
+          )
+          projects = await listWorkspaces()
+        }
+        if (!projects.length || !projects.some(project => project.branches.length)) {
+          throw new Error('No projects with an active branch were found')
         }
         if (!active) return
-        const projects = data.projects
         const preferred = readStoredValue(localStorage, 'tajiri-active-workspace', {})
-        const selectedProject = projects.find(project => project.id === preferred.projectId) || projects[0]
-        const selectedBranch = selectedProject.branches.find(branch => branch.id === preferred.branchId) || selectedProject.branches[0]
+        const selectedProject = projects.find(project => project.id === session.project_id)
+          || projects.find(project => project.id === preferred.projectId)
+          || projects[0]
+        const selectedBranch = selectedProject.branches.find(branch => branch.id === session.branch_id)
+          || selectedProject.branches.find(branch => branch.id === preferred.branchId)
+          || selectedProject.branches[0]
         const selected = { projectId: selectedProject.id, branchId: selectedBranch.id }
         setWorkspaces(projects)
         setPosSettingsByBranch(current => {
@@ -590,14 +675,34 @@ function App() {
         setWorkspaceReady(true)
       } catch (error) {
         if (!active) return
-        setWorkspaceReady(true)
+        setWorkspaceReady(false)
         setApiOnline(false)
-        notify(error instanceof Error ? `Workspace service unavailable: ${error.message}` : 'Workspace service unavailable')
+        notify(error instanceof Error ? `Supabase workspace unavailable: ${error.message}` : 'Supabase workspace unavailable')
       }
     }
     loadWorkspaces()
     return () => { active = false }
-  }, [])
+  }, [authReady, session])
+
+  useEffect(() => {
+    let active = true
+    if (!authReady || !employeeUserId || !workspaceReady || !isSupabaseConfigured()) return () => { active = false }
+    const projectId = activeWorkspace.projectId
+    listEmployeeAccounts(projectId)
+      .then(items => {
+        if (active) {
+          setEmployees(items)
+          setEmployeesLoadedProject(projectId)
+        }
+      })
+      .catch(error => {
+        if (active) {
+          setEmployeesError(error instanceof Error ? error.message : 'Employee accounts could not be loaded')
+          setEmployeesLoadedProject(projectId)
+        }
+      })
+    return () => { active = false }
+  }, [authReady, employeeUserId, workspaceReady, activeWorkspace.projectId])
 
   const switchWorkspace = (projectId, branchId) => {
     if (!['owner', 'manager', 'admin'].includes(String(session.role).toLowerCase())) {
@@ -605,6 +710,9 @@ function App() {
     }
     if (cart.length) return notify('Hold or clear the current sale before switching branches')
     const selected = { projectId, branchId }
+    setEmployees([])
+    setEmployeesLoadedProject('')
+    setEmployeesError('')
     setActiveWorkspace(selected)
     const selectedSettings = normalizePosSettings(posSettingsByBranch[branchId] || workspaces.find(project => project.id === projectId)?.branches.find(branch => branch.id === branchId)?.settings?.posSettings)
     setPayment(current => selectedSettings.enabledTenders.includes(current) ? current : selectedSettings.enabledTenders[0] || 'Cash')
@@ -628,20 +736,24 @@ function App() {
     const data = new FormData(event.currentTarget)
     const name = String(data.get('name') || '').trim()
     const body = workspaceFormType === 'project'
-      ? { type: 'project', name, branch_name: String(data.get('branchName') || 'Main Branch').trim(), station_code: String(data.get('stationCode') || 'POS-01').trim(), selling_mode: String(data.get('sellingMode') || 'retail') }
-      : { type: 'branch', project_id: String(data.get('projectId') || ''), name, station_code: String(data.get('stationCode') || '').trim(), selling_mode: String(data.get('sellingMode') || 'retail') }
+      ? {
+          type: 'project',
+          name,
+          branch_name: String(data.get('branchName') || 'Main Branch').trim(),
+          station_code: String(data.get('stationCode') || 'POS-01').trim(),
+          selling_mode: String(data.get('sellingMode') || 'retail'),
+        }
+      : {
+          type: 'branch',
+          project_id: String(data.get('projectId') || ''),
+          name,
+          station_code: String(data.get('stationCode') || '').trim(),
+          selling_mode: String(data.get('sellingMode') || 'retail'),
+        }
     try {
-      const response = await fetch('/api/workspaces.php', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-      const result = await response.json()
-      if (!response.ok) throw new Error(result.message || 'Unable to create project or branch')
-      const listResponse = await fetch('/api/workspaces.php')
-      const listData = await listResponse.json()
-      if (!listResponse.ok) throw new Error(listData.message || 'Workspace list could not be refreshed')
-      setWorkspaces(listData.projects)
+      const result = await createWorkspace(body)
+      const projects = await listWorkspaces()
+      setWorkspaces(projects)
       const selected = { projectId: result.project_id, branchId: result.branch_id }
       setPosSettingsByBranch(current => ({ ...current, [selected.branchId]: normalizePosSettings({ ...current[selected.branchId], sellingMode: body.selling_mode }) }))
       setActiveWorkspace(selected)
@@ -655,69 +767,46 @@ function App() {
   }
 
   useEffect(() => {
-    if (!workspaceReady) return
+    if (!workspaceReady || !session) return
     let active = true
-    const loadProducts = async () => {
+    const refreshProducts = async () => {
       try {
-        const headers = {
-          'X-Tajiri-Project': activeWorkspace.projectId,
-          'X-Tajiri-Branch': activeWorkspace.branchId,
-        }
-        const response = await fetch('/api/products.php', { headers })
-        if (!response.ok) throw new Error('Unable to load products from the POS database')
-        const data = await response.json()
+        const data = await listBranchProducts(activeWorkspace.projectId, activeWorkspace.branchId)
         if (!active) return
-        if (Array.isArray(data.products) && data.products.length) {
-          const seedOrder = new Map(seedProducts.map((product, index) => [String(product.id), index]))
-          const ordered = [...data.products].sort((a, b) => {
-            const aIndex = seedOrder.get(String(a.id))
-            const bIndex = seedOrder.get(String(b.id))
-            if (aIndex !== undefined || bIndex !== undefined) {
-              return (aIndex ?? Number.MAX_SAFE_INTEGER) - (bIndex ?? Number.MAX_SAFE_INTEGER)
-            }
-            return a.name.localeCompare(b.name)
-          })
-          setProducts(ordered)
-        } else {
-          if (activeWorkspace.branchId !== 'branch-nairobi-hq') {
-            setProducts([])
-            setApiOnline(true)
-            return
-          }
-          const seeded = await Promise.all(seedProducts.map(product =>
-            fetch('/api/products.php', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', ...headers },
-              body: JSON.stringify({ ...product, tax_rate: product.taxRate ?? null }),
-            })
-          ))
-          if (seeded.some(result => !result.ok)) throw new Error('Could not initialize the product catalog')
-          setProducts(seedProducts)
-        }
+        setProducts(data)
         setApiOnline(true)
-      } catch {
+      } catch (error) {
         if (!active) return
         setApiOnline(false)
-        notify('POS database is unavailable. Product changes will not be saved.')
+        notify(error instanceof Error ? `Supabase product load failed: ${error.message}` : 'Supabase product load failed')
       }
     }
-    loadProducts()
-    return () => { active = false }
-  }, [workspaceReady, activeWorkspace.projectId, activeWorkspace.branchId])
+    const channel = subscribeToBranchInventory(
+      activeWorkspace.branchId,
+      () => {
+        refreshProducts().catch(error => notify(error instanceof Error ? error.message : 'Inventory refresh failed'))
+      },
+      status => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          notify(`Live inventory sync ${status.toLowerCase().replace('_', ' ')}`)
+        }
+      },
+    )
+    refreshProducts()
+    return () => {
+      active = false
+      removeInventorySubscription(channel).catch(error => notify(`Could not close inventory sync: ${error.message}`))
+    }
+  }, [workspaceReady, session, activeWorkspace.projectId, activeWorkspace.branchId])
 
   useEffect(() => {
-    if (view !== 'branches' || !workspaceReady) return
+    if (view !== 'branches' || !workspaceReady || !session) return
     let active = true
     const loadCatalog = async () => {
       setCatalogLoading(true)
       try {
-        const response = await fetch('/api/products.php?catalog=1', { headers: {
-          'X-Tajiri-Project': activeWorkspace.projectId,
-          'X-Tajiri-Branch': activeWorkspace.branchId,
-        } })
-        const data = await response.json()
-        if (!response.ok) throw new Error(data.message || 'Shared catalog could not be loaded')
-        if (active) setCatalogProducts(Array.isArray(data.products) ? data.products : [])
+        const data = await listCatalogProducts(activeWorkspace.projectId, activeWorkspace.branchId)
+        if (active) setCatalogProducts(data)
       } catch (error) {
         if (active) notify(error instanceof Error ? error.message : 'Shared catalog could not be loaded')
       } finally {
@@ -726,22 +815,16 @@ function App() {
     }
     loadCatalog()
     return () => { active = false }
-  }, [view, workspaceReady, activeWorkspace.projectId, activeWorkspace.branchId])
+  }, [view, workspaceReady, session, activeWorkspace.projectId, activeWorkspace.branchId])
 
   useEffect(() => {
-    if (view !== 'branches' || !workspaceReady || !['owner', 'manager', 'admin'].includes(String(session?.role || '').toLowerCase())) return
+    if (view !== 'branches' || !workspaceReady || !session || !['owner', 'manager', 'admin'].includes(String(session.role || '').toLowerCase())) return
     let active = true
     const loadProjectSales = async () => {
       setProjectSalesLoading(true)
       try {
-        const headers = {
-          'X-Tajiri-Project': activeWorkspace.projectId,
-          'X-Tajiri-Branch': activeWorkspace.branchId,
-        }
-        const response = await fetch('/api/sales.php?scope=project', { headers })
-        const data = await response.json()
-        if (!response.ok) throw new Error(data.message || 'Project sales summary could not be loaded')
-        if (active) setProjectSales(Array.isArray(data.sales) ? data.sales : [])
+        const data = await listSales(activeWorkspace.projectId, activeWorkspace.branchId, true)
+        if (active) setProjectSales(data)
       } catch (error) {
         if (active) notify(error instanceof Error ? error.message : 'Project sales summary could not be loaded')
       } finally {
@@ -750,44 +833,37 @@ function App() {
     }
     loadProjectSales()
     return () => { active = false }
-  }, [view, workspaceReady, activeWorkspace.projectId, activeWorkspace.branchId, session?.role])
+  }, [view, workspaceReady, session, activeWorkspace.projectId, activeWorkspace.branchId])
 
   useEffect(() => {
-    if (!workspaceReady) return
+    if (!workspaceReady || !session) return
     let active = true
     const loadSales = async () => {
       try {
-        const response = await fetch('/api/sales.php', { headers: {
-          'X-Tajiri-Project': activeWorkspace.projectId,
-          'X-Tajiri-Branch': activeWorkspace.branchId,
-        } })
-        if (!response.ok) throw new Error('Unable to load sales history')
-        const data = await response.json()
+        const data = await listSales(activeWorkspace.projectId, activeWorkspace.branchId)
         if (!active) return
-        const loadedSales = Array.isArray(data.sales) ? data.sales : []
-        setSales(loadedSales)
-        const nextNumber = loadedSales.reduce((max, sale) => Math.max(max, Number(sale.number) || 0), 1047) + 1
+        setSales(data)
+        const nextNumber = data.reduce((max, sale) => Math.max(max, Number(sale.number) || 0), 1047) + 1
         setCurrentOrderNumber(nextNumber)
         setApiOnline(true)
-      } catch {
+      } catch (error) {
         if (!active) return
         setApiOnline(false)
-        notify('Sales database is unavailable. Check the PHP service.')
+        notify(error instanceof Error ? `Supabase sales load failed: ${error.message}` : 'Supabase sales load failed')
       }
     }
     loadSales()
     return () => { active = false }
-  }, [workspaceReady, activeWorkspace.projectId, activeWorkspace.branchId])
+  }, [workspaceReady, session, activeWorkspace.projectId, activeWorkspace.branchId])
 
   const saveProductToApi = async (product, method = 'PUT') => {
     try {
-      const response = await fetch('/api/products.php', {
-        method,
-        headers: { 'Content-Type': 'application/json', ...contextHeaders() },
-        body: JSON.stringify(product),
-      })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.message || 'Could not save product')
+      await saveBranchProduct(
+        activeWorkspace.projectId,
+        activeWorkspace.branchId,
+        product,
+        method === 'POST',
+      )
       setApiOnline(true)
     } catch (error) {
       setApiOnline(false)
@@ -797,8 +873,8 @@ function App() {
 
   const linkCatalogProduct = async product => {
     try {
-      await saveProductToApi({ ...product, stock: 0 }, 'POST')
-      setProducts(current => [...current, { ...product, stock: 0 }])
+      await saveBranchProduct(activeWorkspace.projectId, activeWorkspace.branchId, { ...product, stock: 0 }, false)
+      setProducts(current => [...current, { ...product, stock: 0, linked: true }])
       setCatalogProducts(current => current.map(item => item.id === product.id ? { ...item, linked: true, stock: 0 } : item))
       notify(`${product.name} added to ${activeBranch?.name || 'this branch'} with zero opening stock`)
     } catch (error) {
@@ -806,7 +882,26 @@ function App() {
     }
   }
 
+  const executeManagerAction = async (action, approver) => {
+    setOverrideAction(null)
+    setOverridePin('')
+    setSettingsError('')
+    logEvent('catalog.manager_approved', { actor: approver.actor || approver.name, action: action?.type || 'unknown', status: 'success' })
+    if (action?.type === 'product') setModal({ type: 'product', product: action.product })
+    else if (action?.type === 'stock-adjustment') setModal({ type: 'stock-adjustment' })
+    else if (action?.type === 'link-catalog') {
+      setModal(null)
+      await linkCatalogProduct(action.product)
+    } else {
+      setModal(null)
+    }
+  }
+
   const requestManagerApproval = action => {
+    if (isSupabaseConfigured() && String(session?.role).toLowerCase() === 'manager') {
+      executeManagerAction(action, session)
+      return
+    }
     setOverrideAction(action)
     setOverridePin('')
     setSettingsError('')
@@ -832,23 +927,11 @@ function App() {
       recordAuthFailure(setSettingsError)
       return
     }
-    const action = overrideAction
-    setOverrideAction(null)
-    setOverridePin('')
-    setSettingsError('')
     setFailedAttempts(0)
     setLockoutUntil(0)
     localStorage.setItem('tajiri-failed-attempts', '0')
     localStorage.setItem('tajiri-lockout-until', '0')
-    logEvent('catalog.manager_approved', { actor: manager.initials || manager.name, action: action?.type || 'unknown', status: 'success' })
-    if (action?.type === 'product') setModal({ type: 'product', product: action.product })
-    else if (action?.type === 'stock-adjustment') setModal({ type: 'stock-adjustment' })
-    else if (action?.type === 'link-catalog') {
-      setModal(null)
-      await linkCatalogProduct(action.product)
-    } else {
-      setModal(null)
-    }
+    await executeManagerAction(overrideAction, manager)
   }
 
   const addProduct = product => {
@@ -881,14 +964,10 @@ function App() {
     const saveToCatalog = data.get('saveToCatalog') === 'on'
     try {
       if (saveToCatalog) {
-        const response = await fetch('/api/products.php', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...contextHeaders() },
-          body: JSON.stringify({ id: `product-${randomId()}`, name, category: 'Custom items', price, cost: 0, tax_rate: taxRate, stock: 0 }),
-        })
-        const result = await response.json()
-        if (!response.ok) throw new Error(result.message || 'Could not save this item to the catalog')
-        id = result.id
+        id = `product-${randomId()}`
+        await saveBranchProduct(activeWorkspace.projectId, activeWorkspace.branchId, {
+          id, name, category: 'Custom items', price, cost: 0, taxRate, stock: 0,
+        }, true)
         setProducts(current => [...current, { id, name, category: 'Custom items', price, cost: 0, taxRate, stock: 0, barcode: '', sku: '' }])
       }
 
@@ -960,6 +1039,9 @@ function App() {
       vat_rate: vatRate,
       tax_inclusive: posSettings.taxInclusive,
       cash_received: payment === 'Cash' ? Number(cashReceived) : payment === 'Split' ? splitCashAmount : null,
+      split_cash: payment === 'Split' ? splitCashAmount : null,
+      split_other: payment === 'Split' ? splitOtherAmount : null,
+      split_method: payment === 'Split' ? splitMethod : null,
       phone: payment === 'M-Pesa' ? mpesaPhone : null,
       reference: payment === 'Card' ? cardReference.trim() : payment === 'Split' ? `Cash ${splitCashAmount.toFixed(2)} + ${splitMethod} ${splitOtherAmount.toFixed(2)}; ${cardReference.trim()}` : null,
       items: cart.map(item => ({
@@ -971,19 +1053,13 @@ function App() {
 
     setSavingSale(true)
     try {
-      const response = await fetch('/api/sales.php', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...contextHeaders() },
-        body: JSON.stringify(sale),
-      })
-      const result = await response.json()
-      if (!response.ok) throw new Error(result.message || 'Sale could not be saved')
+      const result = await completeSaleInCloud(activeWorkspace.projectId, activeWorkspace.branchId, sale)
 
       setProducts(prev => prev.map(product => {
         const line = result.items.find(item => String(item.product_id) === String(product.id))
         return line ? { ...product, stock: Number(line.stock_after) } : product
       }))
-      const completedSale = { ...result, customer, payment, cashier: sale.cashier, created_at: new Date().toISOString() }
+      const completedSale = { ...result, customer, payment, cashier: sale.cashier, created_at: result.created_at || new Date().toISOString() }
       setSales(prev => [completedSale, ...prev])
       setCurrentOrderNumber(Number(result.number) + 1)
       setCart([]); setDiscount(0); setCashReceived(''); setMpesaPhone('')
@@ -1035,13 +1111,7 @@ function App() {
 
   const deleteProduct = async id => {
     try {
-      const response = await fetch('/api/products.php', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json', ...contextHeaders() },
-        body: JSON.stringify({ id }),
-      })
-      const result = await response.json()
-      if (!response.ok) throw new Error(result.message || 'Product could not be removed')
+      await deleteBranchProduct(activeWorkspace.projectId, activeWorkspace.branchId, id)
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Product was not removed')
       return
@@ -1050,14 +1120,53 @@ function App() {
     setModal(null); notify('Product deactivated')
   }
 
-  const saveEmployee = event => {
+  const saveEmployee = async event => {
     event.preventDefault()
     const data = new FormData(event.currentTarget)
-    setEmployees(prev => [...prev, {
-      name: data.get('name'), role: data.get('role'),
-      branch: data.get('branch'), status: data.get('status'),
-    }])
-    setModal(null); notify('Employee account added')
+    const employee = {
+      name: String(data.get('name') || '').trim(),
+      email: String(data.get('email') || '').trim().toLowerCase(),
+      role: String(data.get('role') || 'cashier').toLowerCase(),
+      branchId: String(data.get('branchId') || ''),
+      status: String(data.get('status') || 'Active'),
+      temporaryPassword: String(data.get('temporaryPassword') || ''),
+    }
+    const editingEmployee = modal.employee || null
+    setEmployeeSaving(true)
+    setEmployeesError('')
+    try {
+      const saved = editingEmployee
+        ? await updateEmployeeAccount(activeWorkspace.projectId, editingEmployee.id, employee)
+        : await createEmployeeAccount(activeWorkspace.projectId, employee)
+      setEmployees(current => editingEmployee
+        ? current.map(item => item.id === saved.id ? saved : item)
+        : [...current, saved])
+      setModal(null)
+      notify(editingEmployee ? 'Employee account updated' : 'Employee sign-in account created')
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Employee account could not be saved'
+      setEmployeesError(message)
+      notify(message)
+    } finally {
+      setEmployeeSaving(false)
+    }
+  }
+
+  const deleteEmployee = async employee => {
+    if (!employee || !window.confirm(`Delete ${employee.name}'s sign-in account?`)) return
+    setEmployeeSaving(true)
+    setEmployeesError('')
+    try {
+      await deleteEmployeeAccount(activeWorkspace.projectId, employee.id)
+      setEmployees(current => current.filter(item => item.id !== employee.id))
+      notify('Employee sign-in account deleted')
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Employee account could not be deleted'
+      setEmployeesError(message)
+      notify(message)
+    } finally {
+      setEmployeeSaving(false)
+    }
   }
 
   const saveStockAdjustment = async event => {
@@ -1263,12 +1372,14 @@ function App() {
 
   const tables = {
     customers: [['Amina Hassan','0712 345 678','KSh 4,500 credit','Gold'],['Peter Kamau','0701 234 567','No balance','Silver'],['Grace Njeri','0798 111 222','KSh 1,200 credit','Gold']],
-    employees,
   }
 
   const renderTableView = (title, subtitle, rows) => (
-    <section className="page-view"><div className="page-head"><div><small>MANAGEMENT</small><h1>{title}</h1><p>{subtitle}</p></div>{title === 'Products' && <button className="primary" onClick={() => requestManagerApproval({ type: 'product', product: null })}>＋ Add product</button>}{title === 'Employees' && <button className="primary" onClick={() => setModal({ type: 'employee' })}>＋ Add employee</button>}</div>
-      {title === 'Products' ? <div className="data-table"><div className="table-row table-title"><span>Product</span><span>Category</span><span>Buy / Sell</span><span>Stock</span><span></span></div>{products.map(p => <div className="table-row" key={p.id}><strong>{p.name}</strong><span>{p.category}</span><span>{money(p.cost)} / {money(p.price)}</span><span className={p.stock <= 10 ? 'danger' : ''}>{p.stock}</span><button onClick={() => openProductModal(p)}>Edit</button></div>)}</div> : <div className="data-table"><div className="table-row table-title">{rows[0].map((h,i) => <span key={i}>{i === 0 ? title.replace(/s$/, '') : ['Details','Status','Tier'][i-1] || 'Value'}</span>)}</div>{rows.map((row,i) => <div className="table-row" key={i}>{row.map((cell,j)=><span key={j}>{cell}</span>)}</div>)}</div>}
+    <section className="page-view"><div className="page-head"><div><small>MANAGEMENT</small><h1>{title}</h1><p>{subtitle}</p></div>{title === 'Products' && <button className="primary" onClick={() => requestManagerApproval({ type: 'product', product: null })}>＋ Add product</button>}{title === 'Employees' && canManageEmployees && <button className="primary" disabled={!isSupabaseConfigured() || !workspaceReady || employeeSaving} onClick={() => { setEmployeesError(''); setModal({ type: 'employee' }) }}>＋ Add employee</button>}</div>
+      {title === 'Employees' && (employeesError || (!isSupabaseConfigured() ? 'Connect Supabase to create and manage employee sign-in accounts.' : '')) && <p className="employee-error">{employeesError || 'Connect Supabase to create and manage employee sign-in accounts.'}</p>}
+      {title === 'Products' ? <div className="data-table"><div className="table-row table-title"><span>Product</span><span>Category</span><span>Buy / Sell</span><span>Stock</span><span></span></div>{products.map(p => <div className="table-row" key={p.id}><strong>{p.name}</strong><span>{p.category}</span><span>{money(p.cost)} / {money(p.price)}</span><span className={p.stock <= 10 ? 'danger' : ''}>{p.stock}</span><button onClick={() => openProductModal(p)}>Edit</button></div>)}</div>
+        : title === 'Employees' ? <div className="data-table employee-table"><div className="table-row table-title"><span>Name</span><span>Email</span><span>Role</span><span>Default branch</span><span>Status</span><span>Actions</span></div>{employees.map(employee => <div className="table-row" key={employee.id}><strong>{employee.name}</strong><span>{employee.email}</span><span>{employee.role === 'manager' ? 'Manager' : 'Cashier'}</span><span>{employee.branch || 'Not assigned'}</span><span>{employee.status}</span><div className="employee-actions">{canManageEmployees ? <><button type="button" className="employee-edit" disabled={employeeSaving} onClick={() => setModal({ type: 'employee', employee })}>Edit</button><button type="button" className="employee-delete" disabled={employeeSaving} onClick={() => deleteEmployee(employee)}>Delete</button></> : <span>Owner only</span>}</div></div>)}{employeesLoading && <div className="employee-empty">Loading employee accounts…</div>}{isSupabaseConfigured() && !employeesLoading && !employees.length && !employeesError && <div className="employee-empty">No employee accounts yet. Add an employee to get started.</div>}</div>
+        : <div className="data-table"><div className="table-row table-title">{rows[0].map((h,i) => <span key={i}>{i === 0 ? title.replace(/s$/, '') : ['Details','Status','Tier'][i-1] || 'Value'}</span>)}</div>{rows.map((row,i) => <div className="table-row" key={i}>{row.map((cell,j)=><span key={j}>{cell}</span>)}</div>)}</div>}
     </section>
   )
 
@@ -1365,7 +1476,9 @@ function App() {
     if (view === 'inventory') return renderInventory()
     if (view === 'finance') return renderFinance()
     if (view === 'customers') return renderTableView('Customers','Profiles, credit and purchase history',tables.customers)
-    if (view === 'employees') return renderTableView('Employees','Manage roles, branches and permissions',employees.map(e => [e.name,e.role,e.branch,e.status]))
+    if (view === 'employees') return canManageEmployees
+      ? renderTableView('Employees','Create and manage manager and cashier sign-in accounts',[])
+      : renderDashboard()
     if (view === 'orders') return <section className="page-view"><div className="page-head"><div><small>SALES</small><h1>Held orders</h1><p>Resume parked sales</p></div></div>{held.length ? held.map(o => <button className="held-card" key={o.id} onClick={() => { setCart(o.cart); setDiscount(o.discount || 0); setHeld(prev => prev.filter(x => x.id !== o.id)); setCurrentOrderNumber(o.number); setView('sales') }}><strong>Order #{o.number}</strong><span>{o.customer}</span><span>{o.cart.length} items</span><b>{money(o.cart.reduce((s,i)=>s+i.price*i.qty,0))}</b></button>) : <div className="empty-state"><strong>No held orders</strong><span>Park an active sale with F9</span></div>}</section>
     if (view === 'branches') return renderBranches()
     if (view === 'reports') return <section className="page-view"><div className="page-head"><div><small>REPORTS</small><h1>Reports</h1><p>Export completed sales and current inventory</p></div></div><div className="report-grid">{['Sales summary','Profit & loss','VAT report','M-Pesa reconciliation','Inventory valuation','Employee performance'].map(name => <button className="report-card" key={name} onClick={() => exportReport(name)}><span>▥</span><strong>{name}</strong><small>Download CSV</small></button>)}</div><div className="panel recent-sales"><div className="panel-head"><h3>Recent sales</h3><span>{sales.length} recorded</span></div>{sales.length ? <div className="data-table"><div className="table-row table-title"><span>Receipt</span><span>Date</span><span>Cashier</span><span>Payment</span><span>Total</span></div>{sales.slice(0, 20).map(sale => <div className="table-row" key={sale.id}><strong>#{sale.number}</strong><span>{new Date(sale.created_at).toLocaleString('en-KE')}</span><span>{sale.cashier || 'Unknown'}</span><span>{sale.payment}</span><strong>{money(sale.total)}</strong></div>)}</div> : <div className="empty-state"><strong>No sales recorded yet</strong><span>Completed sales will show here</span></div>}</div></section>
@@ -1375,14 +1488,27 @@ function App() {
 
   if (!authReady && !session) return <div className={`auth-screen theme-${theme}`}><div className="auth-card"><h1>Preparing register…</h1><p>Checking Supabase authentication</p></div></div>
 
+  if (session?.must_change_password) return (
+    <div className={`auth-screen theme-${theme}`} style={{ '--auth-bg': `url(${heroImage})` }}>
+      <form className="auth-card" onSubmit={changeTemporaryPassword}>
+        <div className="auth-card-top"><span className="auth-status-dot" /><span>ACCOUNT SECURITY</span></div>
+        <small>TEMPORARY PASSWORD</small>
+        <h1>Choose a new password</h1>
+        <p>Your administrator created a temporary password. Change it before using the register.</p>
+        <label>New password<input name="newPassword" type="password" autoComplete="new-password" minLength="10" pattern="(?=.*[A-Za-z])(?=.*[0-9]).{10,}" placeholder="At least 10 characters" required /></label>
+        {passwordChangeError && <p className="auth-error">{passwordChangeError}</p>}
+        <button className="auth-primary" type="submit">Update password</button>
+      </form>
+    </div>
+  )
+
   if (!session || locked) return (
     <div className={`auth-screen theme-${theme}`} style={{ '--auth-bg': `url(${heroImage})` }}>
       <div className="auth-brand">
-        <div>T</div>
-        <strong>Tajiri POS</strong>
+        <div className="auth-brand-mark">T<span /></div>
+        <strong>One workspace.<br />Every sale.</strong>
         <span>REGISTER POS-01 • KSh • {vatRate}% VAT</span>
-        <p>Run every sale, stock movement and customer interaction from one secure workspace.</p>
-        <div className="auth-benefits"><span>✓ Real-time sales</span><span>✓ Smart inventory</span><span>✓ Secure PIN access</span></div>
+        <p>Move faster at checkout, stay in control of stock, and keep every transaction in sight.</p>
       </div>
       {locked ? <form className="auth-card pin-card" onSubmit={unlock}>
         <div className="auth-avatar">{session?.actor || 'JM'}</div><small>REGISTER LOCKED</small><h1>Enter your PIN</h1>
@@ -1390,26 +1516,29 @@ function App() {
         {authError && <p className="auth-error">{authError}</p>}<button className="auth-primary" type="submit">Unlock register</button>
         <button className="auth-link" type="button" onClick={logout}>Sign in with account</button>
       </form> : <form className="auth-card" onSubmit={authMode === 'signup' ? signup : login}>
+        <div className="auth-card-top"><span className="auth-status-dot" /><span>{authMode === 'signup' ? 'NEW STORE' : 'STORE ACCESS'}</span></div>
         <small>{authMode === 'signup' ? 'CREATE BUSINESS ACCOUNT' : 'WELCOME BACK'}</small>
-        <h1>{authMode === 'signup' ? 'Set up Tajiri POS' : 'Sign in to your store'}</h1>
+        <h1>{authMode === 'signup' ? 'Set up Tajiri POS' : 'Sign in to your store'}<span className="auth-heading-accent" /></h1>
         {authMode === 'signup' && <>
           <label>Business name<input name="business" placeholder="Tajiri Minimart" required /></label>
           <fieldset className="selling-mode-picker"><legend>What are you selling?</legend><div>{sellingModes.map(mode => <button type="button" key={mode.id} className={signupMode === mode.id ? 'selected' : ''} onClick={() => setSignupMode(mode.id)}><strong>{mode.label}</strong><small>{mode.profile}</small></button>)}</div></fieldset>
         </>}
-        <label>Email<input name="email" type="email" placeholder="you@example.com" autoComplete="email" required /></label>
-        <label>Password<input name="password" type="password" placeholder={authMode === 'signup' ? 'At least 10 characters' : 'Enter password'} autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'} required /></label>
+        <label>Email<span className="auth-input"><i>@</i><input name="email" type="email" placeholder="you@example.com" autoComplete="email" required /></span></label>
+        <label>Password<span className="auth-input"><i>•</i><input name="password" type="password" placeholder={authMode === 'signup' ? 'At least 10 characters' : 'Enter password'} autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'} required /></span></label>
         {authMode === 'signup' && <label>Manager PIN<input name="managerPin" inputMode="numeric" maxLength="6" placeholder="4–6 digits" required /></label>}
         {authError && <p className="auth-error">{authError}</p>}<button className="auth-primary" type="submit">{authMode === 'signup' ? 'Create account' : 'Sign in'}</button>
         {authMessage && <p className="auth-message">{authMessage}</p>}
         <button className="auth-link" type="button" onClick={() => { setAuthError(''); setAuthMessage(''); setAuthMode(authMode === 'signup' ? 'login' : 'signup') }}>{authMode === 'signup' ? 'Already have an account? Sign in' : 'New owner? Create a business account'}</button>
-        {authMode === 'login' && <div className="demo-users"><span>Sign in with your Supabase account, or create a business account.</span></div>}
+        {authMode === 'login' && <div className="demo-users"><span className="auth-security-icon">◆</span><span>Protected store access</span></div>}
       </form>}
     </div>
   )
 
+  const editingEmployee = modal?.type === 'employee' ? modal.employee || null : null
+
   return <div className={`tajiri-app theme-${theme}${dark ? ' dark' : ''}${view === 'sales' ? ' register-active' : ''}`}>
     <aside className="sidebar"><div className="brand"><div>T</div><span>{activeBusinessName}</span></div>
-      <nav>{nav.map(([id, icon, label]) => <button key={id} className={view === id ? 'nav active' : 'nav'} onClick={() => setView(id)}><span>{icon}</span><b>{label}</b>{id === 'orders' && held.length > 0 && <em>{held.length}</em>}</button>)}</nav>
+      <nav>{nav.filter(([id]) => id !== 'employees' || canManageEmployees).map(([id, icon, label]) => <button key={id} className={view === id ? 'nav active' : 'nav'} onClick={() => setView(id)}><span>{icon}</span><b>{label}</b>{id === 'orders' && held.length > 0 && <em>{held.length}</em>}</button>)}</nav>
       <div className="sidebar-bottom">
         <button className="nav" onClick={openSettings}><span>⚙</span><b>Settings</b></button>
         <button className="nav" onClick={logout}><span>↪</span><b>Sign out</b></button>
@@ -1439,7 +1568,7 @@ function App() {
       {modal.type === 'stock-adjustment' && <><small>INVENTORY</small><h2>Adjust stock</h2><form onSubmit={saveStockAdjustment}><div className="form-grid"><label>Product<select name="productId" required defaultValue=""><option value="" disabled>Select product</option>{products.map(product => <option key={product.id} value={product.id}>{product.name} ({product.stock} in stock)</option>)}</select></label><label>Adjustment quantity<input name="adjustment" type="number" step={posSettings.sellingMode === 'weight' ? '0.001' : '1'} placeholder="Use a negative number to remove stock" required /></label><label>Reason<input name="reason" placeholder="Delivery, correction, return…" required /></label></div><div className="form-actions"><button type="button" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="primary">Save adjustment</button></div></form></>}
       {modal.type === 'customer' && <><small>CUSTOMERS</small><h2>Select customer</h2><div className="customer-list">{['Walk-in customer','Amina Hassan','Peter Kamau','Grace Njeri'].map(name => <button key={name} onClick={() => { setCustomer(name); setModal(null) }}><span>♙</span><div><strong>{name}</strong><small>{name === 'Walk-in customer' ? 'No customer details' : 'Purchase history available'}</small></div><b>›</b></button>)}</div></>}
       {modal.type === 'custom-item' && <><small>AD-HOC SALE</small><h2>Add custom item</h2><form onSubmit={addCustomItem}><div className="form-grid"><label>Item name<input name="name" autoFocus maxLength="120" required /></label><label>Unit price<input name="price" type="number" min="0.01" step="0.01" required /></label><label>Tax rate (%)<input name="taxRate" type="number" min="0" max="100" step="0.1" defaultValue={vatRate} required /></label></div><label className="custom-save-catalog"><input name="saveToCatalog" type="checkbox" /> Save this item to the shared catalog for future sales</label><p className="settings-help">One-time custom items do not change inventory. The selected tax rate is used for this line.</p><div className="form-actions"><button type="button" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="primary">Add to cart</button></div></form></>}
-      {modal.type === 'employee' && <><small>EMPLOYEE MANAGEMENT</small><h2>Add employee</h2><form onSubmit={saveEmployee}><div className="form-grid"><label>Employee name<input name="name" required /></label><label>Role<select name="role"><option>Cashier</option><option>Manager</option><option>Admin</option></select></label><label>Branch<select name="branch"><option>Nairobi HQ</option><option>Westlands</option><option>Kisumu</option></select></label><label>Status<select name="status"><option>Active</option><option>Inactive</option></select></label></div><div className="form-actions"><button type="button" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="primary">Add employee</button></div></form></>}
+      {modal.type === 'employee' && <><small>EMPLOYEE MANAGEMENT</small><h2>{editingEmployee ? 'Edit employee account' : 'Create employee account'}</h2><form onSubmit={saveEmployee}><div className="form-grid"><label>Employee name<input name="name" defaultValue={editingEmployee?.name || ''} required /></label><label>Email<input name="email" type="email" autoComplete="email" defaultValue={editingEmployee?.email || ''} required /></label><label>Role<select name="role" defaultValue={editingEmployee?.role || 'cashier'}><option value="cashier">Cashier</option><option value="manager">Manager</option></select></label><label>Default branch<select name="branchId" defaultValue={editingEmployee?.branchId || activeWorkspace.branchId} required>{(activeProject?.branches || []).map(branch => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select></label><label>Status<select name="status" defaultValue={editingEmployee?.status || 'Active'}><option>Active</option><option>Inactive</option></select></label><label>{editingEmployee ? 'New temporary password (optional)' : 'Temporary password'}<input name="temporaryPassword" type="password" autoComplete="new-password" minLength="10" pattern="(?=.*[A-Za-z])(?=.*[0-9]).{10,}" title="At least 10 characters with a letter and a number" required={!editingEmployee} /></label></div><p className="settings-help">New accounts and password resets must change this temporary password at first sign-in. Branch is the default location; project roles are enforced by Supabase.</p><div className="form-actions"><button type="button" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="primary" disabled={employeeSaving}>{employeeSaving ? 'Saving…' : editingEmployee ? 'Save changes' : 'Create account'}</button></div></form></>}
       {modal.type === 'workspace' && <><small>WORKSPACE MANAGEMENT</small><h2>{workspaceFormType === 'project' ? 'Create project' : 'Add branch'}</h2><form className="workspace-form" onSubmit={saveWorkspace}><label>{workspaceFormType === 'project' ? 'Project / business name' : 'Branch name'}<input name="name" required placeholder={workspaceFormType === 'project' ? 'e.g. Tajiri Retail' : 'e.g. Westlands'} /></label>{workspaceFormType === 'project' ? <><label>First branch<input name="branchName" defaultValue="Main Branch" required /></label><label>Register station code<input name="stationCode" defaultValue="POS-01" required /></label></> : <><label>Project<select name="projectId" defaultValue={activeWorkspace.projectId} required>{workspaces.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label><label>Register station code<input name="stationCode" placeholder="Auto-generated if blank" /></label></>}<label>Selling mode<select name="sellingMode" defaultValue="retail">{sellingModes.map(mode => <option key={mode.id} value={mode.id}>{mode.label}</option>)}</select></label>{workspaceError && <p className="auth-error">{workspaceError}</p>}<p className="settings-help">Managers only. New branches start with no stock; link shared catalog items and enter that branch’s opening stock before selling.</p><div className="form-actions"><button type="button" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="primary">Create {workspaceFormType === 'project' ? 'project' : 'branch'}</button></div></form></>}
       {modal.type === 'settings' && <>
         <small>REGISTER CONFIGURATION</small>
@@ -1491,18 +1620,14 @@ function App() {
             if (quickDiscounts.length !== 3 || quickDiscounts.some(value => !Number.isFinite(value) || value < 1 || value > 100)) return notify('Each quick discount must be between 1 and 100%')
             const nextSettings = { ...posSettings, maxDiscountPercent, quickDiscounts, showStock, lowStockAlerts }
             try {
-              const response = await fetch('/api/workspaces.php', {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json', ...contextHeaders() },
-                body: JSON.stringify({
-                  project_name: name,
-                  vat_rate: vat,
-                  tax_inclusive: nextSettings.taxInclusive,
-                  branch_settings: { vatRate: vat, posSettings: nextSettings },
-                }),
+              await updateWorkspaceSettings({
+                projectId: activeWorkspace.projectId,
+                branchId: activeWorkspace.branchId,
+                projectName: name,
+                vatRate: vat,
+                taxInclusive: nextSettings.taxInclusive,
+                branchSettings: { vatRate: vat, posSettings: nextSettings },
               })
-              const result = await response.json()
-              if (!response.ok) throw new Error(result.message || 'Could not save project settings')
               setPosSettingsByBranch(current => ({
                 ...current,
                 ...Object.fromEntries((activeProject?.branches || []).map(branch => [
@@ -1563,7 +1688,6 @@ function App() {
 
 function Metric({ label, value, change, warn }) { return <div className="metric"><small>{label}</small><strong>{value}</strong><span className={warn ? 'warn' : ''}>{change}</span></div> }
 function Insight({ title, text }) { return <div className="insight"><div>✦</div><div><strong>{title}</strong><span>{text}</span></div></div> }
-function Branch({ name, sales }) { return <div className="branch-card"><div className="branch-icon">⌂</div><strong>{name}</strong><span>{sales} today</span><div><i></i><small>Synced 2 min ago</small></div></div> }
 function Setting({ label, checked, onClick }) { return <button type="button" className="setting" onClick={onClick}><span>{label}</span><b className={checked ? 'switch on' : 'switch'}><i /></b></button> }
 
 export default App
