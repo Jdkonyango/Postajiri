@@ -1559,6 +1559,14 @@ function App() {
       if (project?.branches[0]) switchWorkspace(project.id, project.branches[0].id)
     }}>{workspaces.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select><select aria-label="Active branch" value={activeWorkspace.branchId} disabled={!['owner', 'manager', 'admin'].includes(String(session.role).toLowerCase())} onChange={event => switchWorkspace(activeWorkspace.projectId, event.target.value)}>{(activeProject?.branches || []).map(branch => <option key={branch.id} value={branch.id}>{branch.name} · {branch.station_code}</option>)}</select></div><button className="hold" onClick={holdOrder}>Ⅱ Hold <kbd>F9</kbd></button><button className={`sync ${apiOnline ? '' : 'offline'}`}>● {apiOnline ? 'Synced' : 'Offline'}</button><button className="settings-button" title="Settings" onClick={openSettings}>⚙ <span>Settings</span></button><button className="bell" title="Lock register" onClick={() => { logEvent('auth.pin_lock', { status: 'locked' }); lockScreen('Register locked') }}>♢</button></div></header>{renderView()}</main>
 
+    <nav className="mobile-bottom-nav" aria-label="Primary navigation">
+      {nav.filter(([id]) => ['sales', 'dashboard', 'orders', 'products', 'inventory'].includes(id)).map(([id, icon, label]) => (
+        <button type="button" key={id} className={view === id ? 'active' : ''} onClick={() => setView(id)}>
+          <span>{icon}</span><b>{label}</b>
+        </button>
+      ))}
+    </nav>
+
     {paymentOpen && <div className="modal-backdrop"><div className="modal payment-modal"><button className="modal-close" onClick={() => setPaymentOpen(false)}>×</button><small>CHECKOUT</small><h2>Complete payment</h2><div className="due"><span>Amount due</span><strong>{money(total)}</strong></div><div className="payment-options">{paymentMethods.map(p => <button key={p} className={payment === p ? 'active' : ''} onClick={() => setPayment(p)}>{p}</button>)}</div>
       {payment === 'Cash' && <div className="payment-fields"><label>Cash received</label><input type="number" min="0" step="0.01" value={cashReceived} onChange={e => setCashReceived(e.target.value)} placeholder="Enter amount" /><div className="tenders">{['Exact','100','500','1000'].map(v => <button key={v} type="button" onClick={() => setCashReceived(v === 'Exact' ? String(total) : v)}>{v}</button>)}</div>{cashReceived && Number(cashReceived) >= total && <small>Change: {money(Number(cashReceived) - total)}</small>}</div>}
       {payment === 'M-Pesa' && <div className="payment-fields"><label>M-Pesa phone number</label><input inputMode="tel" value={mpesaPhone} onChange={e => setMpesaPhone(e.target.value.replace(/[^\d]/g,''))} placeholder="2547XXXXXXXX" /></div>}

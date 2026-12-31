@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'tajiri-pos-'
-const CACHE_NAME = `${CACHE_PREFIX}shell-v1`
+const CACHE_NAME = `${CACHE_PREFIX}shell-v2`
 const BASE_PATH = new URL('./', self.location).pathname
 const APP_SHELL = [BASE_PATH, `${BASE_PATH}manifest.webmanifest`, `${BASE_PATH}icons/icon-192.png`, `${BASE_PATH}icons/icon-512.png`]
 

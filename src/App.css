@@ -5441,6 +5441,188 @@
   }
 }
 
+.mobile-bottom-nav {
+  display: none;
+}
+
+@media (max-width: 700px) {
+  body {
+    overscroll-behavior: none;
+  }
+
+  .tajiri-app:not(.register-active) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tajiri-app:not(.register-active) .main {
+    padding-bottom: calc(68px + env(safe-area-inset-bottom));
+  }
+
+  .mobile-bottom-nav {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: calc(8px + env(safe-area-inset-bottom));
+    z-index: 30;
+    height: 60px;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    border: 1px solid rgba(148, 163, 184, .18);
+    border-radius: 18px;
+    background: rgba(255, 255, 255, .96);
+    box-shadow: 0 14px 34px rgba(15, 23, 42, .18);
+    backdrop-filter: blur(18px);
+  }
+
+  .mobile-bottom-nav button {
+    border: 0;
+    border-radius: 14px;
+    background: transparent;
+    color: #718078;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .mobile-bottom-nav button span {
+    height: 22px;
+    display: grid;
+    place-items: center;
+    font-size: 17px;
+  }
+
+  .mobile-bottom-nav button b {
+    max-width: 58px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 9px;
+    white-space: nowrap;
+  }
+
+  .mobile-bottom-nav button.active {
+    color: #087b54;
+  }
+
+  .mobile-bottom-nav button.active span {
+    width: 38px;
+    border-radius: 11px;
+    background: #e5f5ed;
+  }
+
+  .tajiri-app:not(.register-active) .sidebar {
+    display: none;
+  }
+
+  .tajiri-app:not(.register-active) .sidebar nav {
+    overflow-y: auto;
+  }
+
+  .register-active .register-screen {
+    grid-template-rows: 52px 68px minmax(0, 1fr);
+  }
+
+  .register-active .register-header {
+    height: 52px;
+    padding: env(safe-area-inset-top) 10px 0;
+  }
+
+  .register-active .register-header-tools {
+    gap: 4px;
+  }
+
+  .register-active .register-recall {
+    height: 38px;
+    min-width: 44px;
+  }
+
+  .register-active .register-recall kbd,
+  .register-active time {
+    display: none;
+  }
+
+  .register-active .register-toolbar {
+    min-height: 68px;
+    padding: 8px 10px;
+  }
+
+  .register-active .search-box {
+    height: 48px;
+  }
+
+  .register-active .register-customer-lookup {
+    height: 48px;
+  }
+
+  .register-active .sales-layout {
+    grid-template-rows: 132px minmax(0, 1fr);
+    overflow: hidden;
+  }
+
+  .register-active .catalog-pane {
+    min-height: 132px;
+    padding: 8px 10px;
+  }
+
+  .register-active .product-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+
+  .register-active .product-card {
+    height: 116px;
+  }
+
+  .register-active .cart-pane {
+    min-height: 0;
+  }
+
+  .register-active .cart-head {
+    flex: 0 0 54px;
+    height: 54px;
+  }
+
+  .register-active .customer-row {
+    flex: 0 0 48px;
+    height: 48px;
+  }
+
+  .register-active .cart-items {
+    min-height: 54px;
+  }
+
+  .register-active .cart-footer {
+    padding: 6px 10px calc(6px + env(safe-area-inset-bottom));
+  }
+
+  .register-active .discount {
+    display: none;
+  }
+
+  .register-active .totals {
+    gap: 3px;
+  }
+
+  .register-active .cart-footer .cart-tenders {
+    margin-top: 5px;
+  }
+
+  .register-active .cart-footer .cart-tenders button {
+    height: 38px;
+  }
+
+  .register-active .charge {
+    height: 52px;
+    margin-top: 6px;
+  }
+
+  .register-active .register-actions {
+    display: none;
+  }
+}
+
 .theme-sand {
   --theme-page: #eee7dc;
   --theme-surface: #fbf7f0;
