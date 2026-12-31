@@ -3,9 +3,10 @@
   "name": "Tajiri POS",
   "short_name": "Tajiri POS",
   "description": "Tajiri point of sale",
-  "start_url": "./",
+  "start_url": "/",
   "scope": "./",
   "display": "standalone",
+  "orientation": "any",
   "background_color": "#ffffff",
   "theme_color": "#863bff",
   "icons": [
