@@ -6843,3 +6843,57 @@
   background: linear-gradient(145deg, rgba(24, 39, 61, .97), rgba(14, 24, 41, .96));
   border-color: rgba(125, 211, 252, .18);
 }
+
+/* Keep the generic legacy auth container rule from overriding premium auth blocks. */
+.auth-eyebrow {
+  width: auto !important;
+  height: 24px !important;
+  display: flex !important;
+  place-items: center !important;
+  background: transparent !important;
+  color: #67e8f9 !important;
+  margin: 0 0 12px !important;
+  font-size: 10px !important;
+  font-weight: 900 !important;
+  letter-spacing: 2.4px !important;
+  transform: none !important;
+}
+
+.auth-eyebrow span {
+  width: 28px !important;
+  height: 1px !important;
+  flex: 0 0 28px;
+  border-radius: 0;
+  background: #22d3ee !important;
+  margin: 0 9px 0 0 !important;
+  box-shadow: none !important;
+}
+
+.auth-brand .auth-benefits {
+  width: 100% !important;
+  max-width: 560px;
+  height: auto !important;
+  display: flex !important;
+  place-items: initial !important;
+  background: transparent !important;
+  color: inherit !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  transform: none !important;
+}
+
+.auth-brand .auth-benefits span {
+  width: auto;
+  height: auto;
+  min-width: 112px;
+  margin: 0;
+  padding: 9px 10px;
+  background: rgba(15, 23, 42, .58);
+  color: #dbe7f7;
+  place-items: initial;
+  border-radius: 9px;
+  font-size: 10px;
+  font-weight: 400;
+  letter-spacing: 0;
+  box-shadow: none;
+}
