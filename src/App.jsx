@@ -32,7 +32,7 @@ const nav = [
 
 const tenderTypes = ['Cash', 'M-Pesa', 'Card', 'Split']
 const themeOptions = [
-  ['slate', 'Slate & Cyan'], ['sand', 'Warm Sand'], ['sage', 'Muted Sage'],
+  ['slate', 'Violet & Indigo'], ['sand', 'Warm Sand'], ['sage', 'Muted Sage'],
   ['emerald', 'Emerald'], ['midnight', 'Midnight'], ['ivory', 'Ivory'],
   ['ocean', 'Ocean'], ['violet', 'Violet'], ['rose', 'Rose'],
   ['amber', 'Amber'], ['graphite', 'Graphite'], ['forest', 'Forest'],
