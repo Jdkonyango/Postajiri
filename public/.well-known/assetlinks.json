@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.danonyango.tajiripos",
+      "sha256_cert_fingerprints": [
+        "53:AC:B5:EE:02:F1:D1:1D:E9:DA:82:EE:70:BC:B4:6F:4B:9A:76:FD:19:8F:71:BB:F4:F6:8E:5D:7C:97:88:96"
+      ]
+    }
+  }
+]

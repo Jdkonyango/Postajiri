@@ -14,23 +14,40 @@ import {
   createWorkspace,
   deleteBranchProduct,
   ensureInitialWorkspace,
+  getSaleById,
+  listExpenses,
   listBranchProducts,
   listCatalogProducts,
   listSales,
+  listSalesForPeriod,
   listWorkspaces,
   removeInventorySubscription,
   saveBranchProduct,
   subscribeToBranchInventory,
+  createExpense as createExpenseInStore,
   updateWorkspaceSettings,
 } from './lib/posData'
+import { isNetworkError, offlineStorageKey, readOfflineValue, writeOfflineValue } from './lib/offlineStore'
 
 const nav = [
   ['sales', '▦', 'Sales'], ['dashboard', '⌁', 'Dashboard'], ['orders', '≡', 'Orders'],
   ['products', '◈', 'Products'], ['inventory', '▥', 'Inventory'], ['customers', '♙', 'Customers'],
-  ['finance', 'KSh', 'Finance'], ['employees', '◎', 'Employees'], ['branches', '⌂', 'Branches'], ['reports', '▥', 'Reports'], ['ai', '✦', 'Tajiri AI'],
+  ['finance', 'KSh', 'Finance'], ['employees', '◎', 'Employees'], ['branches', '⌂', 'Branches'], ['reports', '▥', 'Reports'], ['ai', '✦', 'Tajiri AI'], ['help', 'ⓘ', 'Help & About'],
 ]
 
 const tenderTypes = ['Cash', 'M-Pesa', 'Card', 'Split']
+let offlineQueueSyncInFlight = false
+const applyQueuedStock = (products, queue) => products.map(product => {
+  const pendingQuantity = queue.reduce((quantity, entry) => {
+    if (!entry?.sale?.items) return quantity
+    return quantity + entry.sale.items.reduce((lineQuantity, item) => (
+      !item.custom_item && String(item.product_id) === String(product.id)
+        ? lineQuantity + Number(item.quantity || 0)
+        : lineQuantity
+    ), 0)
+  }, 0)
+  return pendingQuantity ? { ...product, stock: Math.max(0, Number(product.stock) - pendingQuantity) } : product
+})
 const themeOptions = [
   ['slate', 'Violet & Indigo'], ['sand', 'Warm Sand'], ['sage', 'Muted Sage'],
   ['emerald', 'Emerald'], ['midnight', 'Midnight'], ['ivory', 'Ivory'],
@@ -81,6 +98,18 @@ const normalizePosSettings = value => {
   }
 }
 const money = n => `KSh ${Number(n || 0).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+const isInstalledPwa = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true
+const nairobiDateKey = value => {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Africa/Nairobi',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(value))
+  const dateParts = Object.fromEntries(parts.map(part => [part.type, part.value]))
+  return `${dateParts.year}-${dateParts.month}-${dateParts.day}`
+}
+const currentNairobiMonthStart = () => `${nairobiDateKey(Date.now()).slice(0, 7)}-01`
 
 const sha256 = async value => {
   const bytes = new TextEncoder().encode(value)
@@ -164,6 +193,16 @@ function App() {
     return { ...current, [activeWorkspace.branchId]: next }
   })
   const [sales, setSales] = useState([])
+  const [profitLossSales, setProfitLossSales] = useState([])
+  const [profitLossSalesLoading, setProfitLossSalesLoading] = useState(false)
+  const [profitLossSalesError, setProfitLossSalesError] = useState('')
+  const [expenses, setExpenses] = useState([])
+  const [expensesLoading, setExpensesLoading] = useState(false)
+  const [expenseSaving, setExpenseSaving] = useState(false)
+  const [expenseError, setExpenseError] = useState('')
+  const [profitLossFrom, setProfitLossFrom] = useState(currentNairobiMonthStart)
+  const [profitLossTo, setProfitLossTo] = useState(() => nairobiDateKey(Date.now()))
+  const [queuedSales, setQueuedSales] = useState([])
   const [projectSales, setProjectSales] = useState([])
   const [projectSalesLoading, setProjectSalesLoading] = useState(false)
   const [currentOrderNumber, setCurrentOrderNumber] = useState(() => Number(localStorage.getItem('tajiri-next-order-number') || 1048))
@@ -224,16 +263,36 @@ function App() {
   const [signupMode, setSignupMode] = useState('retail')
   const [authReady, setAuthReady] = useState(false)
   const [session, setSession] = useState(null)
+  const [quizPassed, setQuizPassed] = useState(() => localStorage.getItem('quizPassed') === 'true')
+  const [quizQuestions, setQuizQuestions] = useState([])
+  const [quizLoading, setQuizLoading] = useState(() => localStorage.getItem('quizPassed') !== 'true')
+  const [quizError, setQuizError] = useState('')
+  const [quizLoadAttempt, setQuizLoadAttempt] = useState(0)
+  const [quizIndex, setQuizIndex] = useState(0)
+  const [quizScore, setQuizScore] = useState(0)
+  const [quizResult, setQuizResult] = useState(null)
   const [locked, setLocked] = useState(false)
   const [pin, setPin] = useState('')
+  const [pinFallbackToPassword, setPinFallbackToPassword] = useState(false)
   const [authError, setAuthError] = useState('')
   const [authMessage, setAuthMessage] = useState('')
+  const [pinSetupUser, setPinSetupUser] = useState(null)
+  const [pinSetupError, setPinSetupError] = useState('')
   const [users, setUsers] = useState(readUserProfiles)
   const [failedAttempts, setFailedAttempts] = useState(() => Number(localStorage.getItem('tajiri-failed-attempts') || 0))
   const [lockoutUntil, setLockoutUntil] = useState(() => Number(localStorage.getItem('tajiri-lockout-until') || 0))
+  const [passwordFallbackAttempts, setPasswordFallbackAttempts] = useState(() => Number(localStorage.getItem('tajiri-password-fallback-attempts') || 0))
+  const [passwordFallbackLockoutUntil, setPasswordFallbackLockoutUntil] = useState(() => Number(localStorage.getItem('tajiri-password-fallback-lockout') || 0))
   const [overridePin, setOverridePin] = useState('')
   const [overrideAction, setOverrideAction] = useState(null)
   const [deviceId] = useState(() => localStorage.getItem('tajiri-device-id') || (() => { const id = `POS-${randomId().slice(0,8).toUpperCase()}`; localStorage.setItem('tajiri-device-id', id); return id })())
+  const [deferredInstallPrompt, setDeferredInstallPrompt] = useState(null)
+  const [showInstallPrompt, setShowInstallPrompt] = useState(() => {
+    return !isInstalledPwa() && localStorage.getItem('tajiri-install-choice') !== 'installed'
+  })
+  const [installInstructionsOpen, setInstallInstructionsOpen] = useState(false)
+  const [updateCheckStatus, setUpdateCheckStatus] = useState('')
+  const [updateCheckError, setUpdateCheckError] = useState('')
 
   const logEvent = (event, metadata = {}) => {
     const sequence = Number(localStorage.getItem('tajiri-audit-sequence') || 0) + 1
@@ -262,12 +321,36 @@ function App() {
       try {
         const supabase = getSupabaseClient()
         const authState = supabase.auth.onAuthStateChange((_event, nextSession) => {
-          if (active) setSession(nextSession?.user ? appSessionFromUser(nextSession.user, deviceId) : null)
+          if (!active) return
+          setSession(nextSession?.user ? appSessionFromUser(nextSession.user, deviceId) : null)
+          if (!nextSession?.user) {
+            setLocked(false)
+            setPin('')
+            setPinFallbackToPassword(false)
+          }
         })
         subscription = authState.data.subscription
         const { data, error } = await supabase.auth.getSession()
         if (error) throw error
-        if (active) setSession(data.session?.user ? appSessionFromUser(data.session.user, deviceId) : null)
+        if (active) {
+          const user = data.session?.user
+          setSession(user ? appSessionFromUser(user, deviceId) : null)
+          if (user) {
+            const profiles = readUserProfiles()
+            const hasDevicePin = profiles.some(profile =>
+              profile.active !== false
+              && Boolean(profile.pin_hash)
+              && (profile.id === user.id || profile.email?.toLowerCase() === user.email?.toLowerCase())
+            )
+            if (hasDevicePin) {
+              setLocked(true)
+              setPin('')
+              setAuthError('Enter your device PIN')
+            } else {
+              setPinSetupUser(user)
+            }
+          }
+        }
       } catch (error) {
         if (active) setAuthError(error instanceof Error ? error.message : 'Could not connect to Supabase Auth')
       } finally {
@@ -283,6 +366,153 @@ function App() {
   }, [deviceId])
 
   const notify = message => { setToast(message); setTimeout(() => setToast(''), 2200) }
+
+  useEffect(() => {
+    if (quizPassed || quizQuestions.length) return undefined
+    let active = true
+    fetch(`${import.meta.env.BASE_URL}questions.json`)
+      .then(response => {
+        if (!response.ok) throw new Error(`Could not load onboarding questions (${response.status}).`)
+        return response.json()
+      })
+      .then(questions => {
+        const valid = Array.isArray(questions)
+          && questions.length >= 10
+          && questions.every(question => (
+            typeof question?.q === 'string'
+            && question.q.trim()
+            && Array.isArray(question.options)
+            && question.options.length >= 2
+            && question.options.every(option => typeof option === 'string' && option.trim())
+            && typeof question.answer === 'string'
+            && question.options.includes(question.answer)
+          ))
+        if (!valid) throw new Error('The onboarding question file is invalid. Check questions.json and try again.')
+        if (active) setQuizQuestions(questions)
+      })
+      .catch(error => {
+        if (active) setQuizError(error instanceof Error ? error.message : 'Could not load onboarding questions.')
+      })
+      .finally(() => {
+        if (active) setQuizLoading(false)
+      })
+    return () => { active = false }
+  }, [quizPassed, quizQuestions.length, quizLoadAttempt])
+
+  const answerQuizQuestion = answer => {
+    const nextScore = quizScore + (answer === quizQuestions[quizIndex].answer ? 1 : 0)
+    if (quizIndex + 1 < quizQuestions.length) {
+      setQuizScore(nextScore)
+      setQuizIndex(quizIndex + 1)
+      return
+    }
+    const percent = Math.round((nextScore / quizQuestions.length) * 100)
+    if (percent >= 80) {
+      localStorage.setItem('quizPassed', 'true')
+      setQuizPassed(true)
+    } else {
+      setQuizResult({ score: nextScore, percent })
+    }
+  }
+
+  const retryQuiz = () => {
+    setQuizIndex(0)
+    setQuizScore(0)
+    setQuizResult(null)
+  }
+
+  const resetQuiz = () => {
+    localStorage.removeItem('quizPassed')
+    setQuizPassed(false)
+    retryQuiz()
+    setView('sales')
+  }
+
+  const dismissInstallPrompt = () => {
+    setShowInstallPrompt(false)
+  }
+
+  const installApp = async () => {
+    if (!deferredInstallPrompt) {
+      setInstallInstructionsOpen(true)
+      return
+    }
+    try {
+      await deferredInstallPrompt.prompt()
+      const { outcome } = await deferredInstallPrompt.userChoice
+      if (outcome === 'accepted') {
+        localStorage.setItem('tajiri-install-choice', 'installed')
+        setShowInstallPrompt(false)
+      }
+      setDeferredInstallPrompt(null)
+      setInstallInstructionsOpen(false)
+    } catch (error) {
+      notify(error instanceof Error ? `Install prompt failed: ${error.message}` : 'Install prompt failed')
+    }
+  }
+
+  const checkForAppUpdates = async () => {
+    if (!('serviceWorker' in navigator)) {
+      setUpdateCheckStatus('This browser updates the app when you refresh the page.')
+      return
+    }
+    setUpdateCheckError('')
+    setUpdateCheckStatus('Checking for updates…')
+    let controllerChangeHandler
+    try {
+      let registration = await navigator.serviceWorker.getRegistration(import.meta.env.BASE_URL)
+      if (!registration) {
+        registration = await navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`, {
+          scope: import.meta.env.BASE_URL,
+        })
+      }
+      controllerChangeHandler = () => {
+        setUpdateCheckStatus('Update installed. Refreshing…')
+        window.location.reload()
+      }
+      navigator.serviceWorker.addEventListener('controllerchange', controllerChangeHandler, { once: true })
+      await registration.update()
+      if (registration.waiting) {
+        setUpdateCheckStatus('Installing update…')
+        registration.waiting.postMessage({ type: 'SKIP_WAITING' })
+        return
+      }
+      if (registration.installing) {
+        setUpdateCheckStatus('Update found. Installing in the background…')
+        return
+      }
+      navigator.serviceWorker.removeEventListener('controllerchange', controllerChangeHandler)
+      setUpdateCheckStatus('Tajiri POS is up to date.')
+    } catch (error) {
+      if (controllerChangeHandler) {
+        navigator.serviceWorker.removeEventListener('controllerchange', controllerChangeHandler)
+      }
+      setUpdateCheckStatus('')
+      setUpdateCheckError(error instanceof Error ? `Update check failed: ${error.message}` : 'Update check failed')
+    }
+  }
+
+  const retryQueuedSales = () => {
+    try {
+      const key = offlineStorageKey('sales-queue', session.user_id, activeWorkspace.projectId, activeWorkspace.branchId)
+      const queue = readOfflineValue(key, [])
+      if (!Array.isArray(queue)) throw new Error('Saved offline sales queue has an invalid format')
+      const retryQueue = queue.map(entry => entry.status === 'needs_review'
+        ? { ...entry, status: 'pending', error: undefined }
+        : entry)
+      writeOfflineValue(key, retryQueue)
+      setQueuedSales(retryQueue)
+      window.dispatchEvent(new Event('tajiri-retry-offline-sales'))
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Offline sales could not be retried')
+    }
+  }
+
+  const isIosDevice = /iphone|ipad|ipod/i.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  const installInstructions = isIosDevice
+    ? 'In Safari, tap Share, then Add to Home Screen.'
+    : 'In Android Chrome, open ⋮ and choose Install app or Add to Home Screen. On desktop, select the install icon in the address bar or choose Install from the browser menu.'
 
   const openSettings = () => {
     setSettingsTab('register')
@@ -361,23 +591,23 @@ function App() {
       localStorage.setItem('tajiri-local-session', JSON.stringify(next))
     }
     const queue = JSON.parse(localStorage.getItem('tajiri-audit') || '[]')
-    queue.unshift({ event_id: randomId(), timestamp: new Date().toISOString(), event: locked ? 'auth.pin_unlock' : 'auth.login', actor: next.actor, role: next.role, register: 'POS-01', status: 'success' })
+    queue.unshift({ event_id: randomId(), timestamp: new Date().toISOString(), event: locked ? (pinFallbackToPassword ? 'auth.password_reauth' : 'auth.pin_unlock') : 'auth.login', actor: next.actor, role: next.role, register: 'POS-01', status: 'success' })
     localStorage.setItem('tajiri-audit', JSON.stringify(queue.slice(0, 500)))
     setSession(next);
-    setLocked(false); setPin(''); setAuthError(''); setAuthMessage('')
+    setLocked(false); setPin(''); setPinFallbackToPassword(false); setAuthError(''); setAuthMessage('')
     setFailedAttempts(0); setLockoutUntil(0)
     localStorage.setItem('tajiri-failed-attempts', '0')
     localStorage.setItem('tajiri-lockout-until', '0')
   }
 
-  const recordAuthFailure = (setError = setAuthError) => {
+  const recordAuthFailure = (setError = setAuthError, failureMessage = 'Invalid credentials') => {
     const attempts = failedAttempts + 1
     const lockout = attempts >= 5 ? Date.now() + 60_000 : 0
     setFailedAttempts(lockout ? 0 : attempts)
     setLockoutUntil(lockout)
     localStorage.setItem('tajiri-failed-attempts', String(lockout ? 0 : attempts))
     localStorage.setItem('tajiri-lockout-until', String(lockout))
-    setError(lockout ? 'Too many attempts. Register locked for 60 seconds.' : 'Invalid credentials')
+    setError(lockout ? 'Too many attempts. Register locked for 60 seconds.' : failureMessage)
   }
 
   const login = async event => {
@@ -418,10 +648,83 @@ function App() {
       if (error) throw error
       if (!result.user) throw new Error('Supabase did not return an authenticated user')
       startSession(result.user)
+      const localProfile = readUserProfiles().some(profile =>
+        Boolean(profile.pin_hash)
+        && (profile.id === result.user.id || profile.email?.toLowerCase() === result.user.email?.toLowerCase())
+      )
+      if (!localProfile) setPinSetupUser(result.user)
     } catch (error) {
       if (error instanceof Error && /invalid login credentials/i.test(error.message)) recordAuthFailure()
       else setAuthError(error instanceof Error ? error.message : 'Sign in failed')
     }
+  }
+
+  const verifyPasswordAfterPinFailure = async event => {
+    event.preventDefault()
+    const password = String(new FormData(event.currentTarget).get('password') || '')
+    if (passwordFallbackLockoutUntil > Date.now()) {
+      setAuthError('Too many password attempts. Wait before trying again.')
+      return
+    }
+    const failVerification = () => {
+      const attempts = passwordFallbackAttempts + 1
+      const lockout = attempts >= 5 ? Date.now() + 60_000 : 0
+      const nextAttempts = lockout ? 0 : attempts
+      setPasswordFallbackAttempts(nextAttempts)
+      setPasswordFallbackLockoutUntil(lockout)
+      localStorage.setItem('tajiri-password-fallback-attempts', String(nextAttempts))
+      localStorage.setItem('tajiri-password-fallback-lockout', String(lockout))
+      setAuthError(lockout
+        ? 'Too many password attempts. Register locked for 60 seconds.'
+        : 'Incorrect account password. The register remains locked.')
+    }
+    setAuthError('')
+    if (!session?.user_id || !session.email) {
+      setAuthError('This account cannot be verified on this device. Sign in again.')
+      return
+    }
+    if (!isSupabaseConfigured()) {
+      const profile = users.find(user =>
+        user.active && (user.id === session.user_id || user.email?.toLowerCase() === session.email.toLowerCase())
+      )
+      if (!profile?.password_hash || await sha256(password) !== profile.password_hash) {
+        failVerification()
+        return
+      }
+    } else {
+      try {
+        const { data, error } = await getSupabaseClient().auth.signInWithPassword({
+          email: session.email,
+          password,
+        })
+        if (error) throw error
+        if (data.user?.id !== session.user_id) {
+          const { error: signOutError } = await getSupabaseClient().auth.signOut()
+          if (signOutError) throw signOutError
+          throw new Error('The verified account does not match this register session')
+        }
+      } catch (error) {
+        if (error instanceof Error && /does not match this register session/i.test(error.message)) {
+          setAuthError(error.message)
+        } else if (isNetworkError(error)) {
+          setAuthError('Password verification needs an internet connection. The register remains locked.')
+        } else if (error instanceof Error && /invalid login credentials|invalid credentials/i.test(error.message)) {
+          failVerification()
+        } else {
+          setAuthError(error instanceof Error ? `Password verification failed: ${error.message}` : 'Password verification failed. The register remains locked.')
+        }
+        return
+      }
+    }
+    setPasswordFallbackAttempts(0)
+    setPasswordFallbackLockoutUntil(0)
+    localStorage.setItem('tajiri-password-fallback-attempts', '0')
+    localStorage.setItem('tajiri-password-fallback-lockout', '0')
+    setLocked(false)
+    setPinFallbackToPassword(false)
+    setPin('')
+    setAuthError('')
+    logEvent('auth.password_reauth', { status: 'success' })
   }
 
   const changeTemporaryPassword = async event => {
@@ -520,11 +823,80 @@ function App() {
       setAuthError('Too many attempts. Wait before trying again.')
       return
     }
-    if (!/^\d{4,6}$/.test(pin)) { setAuthError('Enter a 4–6 digit PIN'); return }
+    if (!/^\d{4,6}$/.test(pin)) {
+      recordAuthFailure(setAuthError, 'Enter a valid 4–6 digit PIN. Verify your password to unlock instead.')
+      setPin('')
+      setPinFallbackToPassword(true)
+      return
+    }
     const hash = await sha256(pin)
     const user = users.find(u => u.active && (u.id === session?.user_id || u.email?.toLowerCase() === session?.email?.toLowerCase()) && u.pin_hash === hash)
-    if (!user) { recordAuthFailure(); setPin(''); return }
-    setLocked(false); setPin(''); setAuthError('')
+    if (!user) {
+      recordAuthFailure(setAuthError, 'PIN not accepted. Verify your account password to continue.')
+      setPin('')
+      setPinFallbackToPassword(true)
+      return
+    }
+    setLocked(false); setPin(''); setPinFallbackToPassword(false); setAuthError('')
+  }
+
+  const updatePinFromKeypad = key => {
+    if (key === 'clear') {
+      setPin('')
+      setAuthError('')
+      return
+    }
+    if (key === 'backspace') {
+      setPin(current => current.slice(0, -1))
+      setAuthError('')
+      return
+    }
+    setPin(current => current.length < 6 ? `${current}${key}` : current)
+    setAuthError('')
+  }
+
+  const finishDevicePinSetup = async event => {
+    event.preventDefault()
+    const data = new FormData(event.currentTarget)
+    const newPin = String(data.get('devicePin') || '')
+    const confirmation = String(data.get('confirmDevicePin') || '')
+    if (!/^\d{4,6}$/.test(newPin)) {
+      setPinSetupError('Choose a 4–6 digit PIN')
+      return
+    }
+    if (newPin !== confirmation) {
+      setPinSetupError('PIN entries do not match')
+      return
+    }
+    if (['0000', '000000', '1234', '123456'].includes(newPin)) {
+      setPinSetupError('Choose a PIN that is not a common default')
+      return
+    }
+    const pinHash = await sha256(newPin)
+    if (users.some(profile => profile.pin_hash === pinHash)) {
+      setPinSetupError('Choose a different PIN')
+      return
+    }
+    const metadata = pinSetupUser?.user_metadata || {}
+    const name = metadata.full_name || metadata.name || pinSetupUser?.email || 'Tajiri user'
+    const profile = {
+      id: pinSetupUser.id,
+      email: pinSetupUser.email || '',
+      name,
+      initials: metadata.initials || name.split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase(),
+      role: pinSetupUser.app_metadata?.role || metadata.role || 'cashier',
+      active: true,
+      pin_hash: pinHash,
+    }
+    const nextUsers = [...users.filter(user => user.id !== profile.id && user.email?.toLowerCase() !== profile.email.toLowerCase()), profile]
+    try {
+      localStorage.setItem('tajiri-user-profiles', JSON.stringify(nextUsers))
+      setUsers(nextUsers)
+      setPinSetupUser(null)
+      setPinSetupError('')
+    } catch (error) {
+      setPinSetupError(error instanceof Error ? `This device could not save the PIN: ${error.message}` : 'This device could not save the PIN')
+    }
   }
 
   const logout = async () => {
@@ -548,7 +920,10 @@ function App() {
     setEmployeesError('')
     setLocked(false)
     setPin('')
+    setPinFallbackToPassword(false)
     setAuthError('')
+    setPinSetupUser(null)
+    setPinSetupError('')
     setAuthMode('login')
     setView('sales')
     setCart([])
@@ -587,6 +962,7 @@ function App() {
   const activeProject = workspaces.find(project => project.id === activeWorkspace.projectId)
   const activeBranch = activeProject?.branches.find(branch => branch.id === activeWorkspace.branchId)
   const canManageEmployees = ['owner', 'admin'].includes(String(session?.role || '').toLowerCase())
+  const canManageFinance = ['owner', 'manager', 'admin'].includes(String(session?.role || '').toLowerCase())
   const vatRate = Number(activeBranch?.settings?.vatRate ?? activeProject?.vat_rate ?? 16)
   const activeBusinessName = activeProject?.name || businessName
   const activeSellingMode = sellingModes.find(mode => mode.id === posSettings.sellingMode) || sellingModes[0]
@@ -623,6 +999,30 @@ function App() {
   }, [])
 
   useEffect(() => {
+    const markOffline = () => setApiOnline(false)
+    window.addEventListener('offline', markOffline)
+    return () => window.removeEventListener('offline', markOffline)
+  }, [])
+
+  useEffect(() => {
+    const beforeInstall = event => {
+      event.preventDefault()
+      setDeferredInstallPrompt(() => event)
+    }
+    const installed = () => {
+      localStorage.setItem('tajiri-install-choice', 'installed')
+      setDeferredInstallPrompt(null)
+      setShowInstallPrompt(false)
+    }
+    window.addEventListener('beforeinstallprompt', beforeInstall)
+    window.addEventListener('appinstalled', installed)
+    return () => {
+      window.removeEventListener('beforeinstallprompt', beforeInstall)
+      window.removeEventListener('appinstalled', installed)
+    }
+  }, [])
+
+  useEffect(() => {
     localStorage.setItem('tajiri-dark', String(dark))
   }, [dark])
 
@@ -649,6 +1049,11 @@ function App() {
           throw new Error('No projects with an active branch were found')
         }
         if (!active) return
+        try {
+          writeOfflineValue(offlineStorageKey('workspaces', session.user_id), projects)
+        } catch (cacheError) {
+          notify(cacheError.message)
+        }
         const preferred = readStoredValue(localStorage, 'tajiri-active-workspace', {})
         const selectedProject = projects.find(project => project.id === session.project_id)
           || projects.find(project => project.id === preferred.projectId)
@@ -673,8 +1078,42 @@ function App() {
         setActiveWorkspace(selected)
         localStorage.setItem('tajiri-active-workspace', JSON.stringify(selected))
         setWorkspaceReady(true)
+        setApiOnline(true)
       } catch (error) {
         if (!active) return
+        try {
+          const cachedProjects = readOfflineValue(offlineStorageKey('workspaces', session.user_id), null)
+          if (Array.isArray(cachedProjects) && cachedProjects.some(project => project.branches?.length)) {
+            const preferred = readStoredValue(localStorage, 'tajiri-active-workspace', {})
+            const selectedProject = cachedProjects.find(project => project.id === session.project_id)
+              || cachedProjects.find(project => project.id === preferred.projectId)
+              || cachedProjects[0]
+            const selectedBranch = selectedProject.branches.find(branch => branch.id === session.branch_id)
+              || selectedProject.branches.find(branch => branch.id === preferred.branchId)
+              || selectedProject.branches[0]
+            const selected = { projectId: selectedProject.id, branchId: selectedBranch.id }
+            setWorkspaces(cachedProjects)
+            setPosSettingsByBranch(current => {
+              const next = { ...current }
+              cachedProjects.forEach(project => project.branches.forEach(branch => {
+                next[branch.id] = normalizePosSettings({
+                  ...current[branch.id],
+                  ...(branch.settings?.posSettings || {}),
+                  taxInclusive: Boolean(project.tax_inclusive),
+                })
+              }))
+              return next
+            })
+            setActiveWorkspace(selected)
+            localStorage.setItem('tajiri-active-workspace', JSON.stringify(selected))
+            setWorkspaceReady(true)
+            setApiOnline(false)
+            notify('Offline mode: using saved workspaces')
+            return
+          }
+        } catch (cacheError) {
+          notify(cacheError.message)
+        }
         setWorkspaceReady(false)
         setApiOnline(false)
         notify(error instanceof Error ? `Supabase workspace unavailable: ${error.message}` : 'Supabase workspace unavailable')
@@ -773,11 +1212,31 @@ function App() {
       try {
         const data = await listBranchProducts(activeWorkspace.projectId, activeWorkspace.branchId)
         if (!active) return
-        setProducts(data)
+        try {
+          writeOfflineValue(offlineStorageKey('products', session.user_id, activeWorkspace.projectId, activeWorkspace.branchId), data)
+        } catch (cacheError) {
+          notify(cacheError.message)
+        }
+        const queueKey = offlineStorageKey('sales-queue', session.user_id, activeWorkspace.projectId, activeWorkspace.branchId)
+        const queue = readOfflineValue(queueKey, [])
+        if (!Array.isArray(queue)) throw new Error('Saved offline sales queue has an invalid format')
+        setProducts(applyQueuedStock(data, queue))
         setApiOnline(true)
       } catch (error) {
         if (!active) return
         setApiOnline(false)
+        try {
+          const cachedProducts = readOfflineValue(offlineStorageKey('products', session.user_id, activeWorkspace.projectId, activeWorkspace.branchId), null)
+          if (Array.isArray(cachedProducts)) {
+            const queue = readOfflineValue(offlineStorageKey('sales-queue', session.user_id, activeWorkspace.projectId, activeWorkspace.branchId), [])
+            if (!Array.isArray(queue)) throw new Error('Saved offline sales queue has an invalid format')
+            setProducts(applyQueuedStock(cachedProducts, queue))
+            notify('Offline mode: using saved products')
+            return
+          }
+        } catch (cacheError) {
+          notify(cacheError.message)
+        }
         notify(error instanceof Error ? `Supabase product load failed: ${error.message}` : 'Supabase product load failed')
       }
     }
@@ -842,18 +1301,224 @@ function App() {
       try {
         const data = await listSales(activeWorkspace.projectId, activeWorkspace.branchId)
         if (!active) return
-        setSales(data)
-        const nextNumber = data.reduce((max, sale) => Math.max(max, Number(sale.number) || 0), 1047) + 1
+        try {
+          writeOfflineValue(offlineStorageKey('sales', session.user_id, activeWorkspace.projectId, activeWorkspace.branchId), data)
+        } catch (cacheError) {
+          notify(cacheError.message)
+        }
+        const queueKey = offlineStorageKey('sales-queue', session.user_id, activeWorkspace.projectId, activeWorkspace.branchId)
+        const queue = readOfflineValue(queueKey, [])
+        if (!Array.isArray(queue)) throw new Error('Saved offline sales queue has an invalid format')
+        setQueuedSales(queue)
+        const mergedSales = [...queue.map(entry => ({ ...entry.receipt, status: entry.status })), ...data]
+        setSales(mergedSales)
+        const nextNumber = mergedSales.reduce((max, sale) => Math.max(max, Number(sale.number) || 0), 1047) + 1
         setCurrentOrderNumber(nextNumber)
         setApiOnline(true)
       } catch (error) {
         if (!active) return
         setApiOnline(false)
+        try {
+          const cacheKey = offlineStorageKey('sales', session.user_id, activeWorkspace.projectId, activeWorkspace.branchId)
+          const queueKey = offlineStorageKey('sales-queue', session.user_id, activeWorkspace.projectId, activeWorkspace.branchId)
+          const cachedSales = readOfflineValue(cacheKey, null)
+          const queue = readOfflineValue(queueKey, [])
+          if (Array.isArray(cachedSales) && Array.isArray(queue)) {
+            setQueuedSales(queue)
+            setSales([...queue.map(entry => ({ ...entry.receipt, status: entry.status })), ...cachedSales])
+            notify('Offline mode: using saved sales and queued receipts')
+            return
+          }
+        } catch (cacheError) {
+          notify(cacheError.message)
+        }
         notify(error instanceof Error ? `Supabase sales load failed: ${error.message}` : 'Supabase sales load failed')
       }
     }
     loadSales()
     return () => { active = false }
+  }, [workspaceReady, session, activeWorkspace.projectId, activeWorkspace.branchId])
+
+  useEffect(() => {
+    if (!workspaceReady || !session) return
+    let active = true
+    if (!canManageFinance) return () => { active = false }
+    const loadExpenses = async () => {
+      setExpensesLoading(true)
+      setExpenseError('')
+      try {
+        const rows = await listExpenses(
+          activeWorkspace.projectId,
+          activeWorkspace.branchId,
+          profitLossFrom,
+          profitLossTo,
+        )
+        if (active) setExpenses(rows)
+      } catch (error) {
+        if (!active) return
+        setExpenses([])
+        setExpenseError(error instanceof Error ? error.message : 'Expenses could not be loaded')
+      } finally {
+        if (active) setExpensesLoading(false)
+      }
+    }
+    loadExpenses()
+    return () => { active = false }
+  }, [workspaceReady, session, canManageFinance, activeWorkspace.projectId, activeWorkspace.branchId, profitLossFrom, profitLossTo])
+
+  useEffect(() => {
+    if (!workspaceReady || !session || !canManageFinance || !profitLossFrom || !profitLossTo || profitLossFrom > profitLossTo) return
+    let active = true
+    const loadProfitLossSales = async () => {
+      setProfitLossSalesLoading(true)
+      setProfitLossSalesError('')
+      try {
+        const rows = await listSalesForPeriod(
+          activeWorkspace.projectId,
+          activeWorkspace.branchId,
+          profitLossFrom,
+          profitLossTo,
+        )
+        if (active) setProfitLossSales(rows)
+      } catch (error) {
+        if (!active) return
+        setProfitLossSales([])
+        setProfitLossSalesError(error instanceof Error ? error.message : 'Sales for this period could not be loaded')
+      } finally {
+        if (active) setProfitLossSalesLoading(false)
+      }
+    }
+    loadProfitLossSales()
+    return () => { active = false }
+  }, [workspaceReady, session, canManageFinance, activeWorkspace.projectId, activeWorkspace.branchId, profitLossFrom, profitLossTo])
+
+  useEffect(() => {
+    if (!workspaceReady || !session) return
+    let active = true
+    let retryTimer
+    const syncQueue = async () => {
+      if (!active || !navigator.onLine) return
+      if (offlineQueueSyncInFlight) {
+        if (!retryTimer) {
+          retryTimer = window.setTimeout(() => {
+            retryTimer = null
+            syncQueue()
+          }, 250)
+        }
+        return
+      }
+      offlineQueueSyncInFlight = true
+      const queueKey = offlineStorageKey('sales-queue', session.user_id, activeWorkspace.projectId, activeWorkspace.branchId)
+      try {
+        let queue = readOfflineValue(queueKey, [])
+        if (!Array.isArray(queue)) throw new Error('Saved offline sales queue has an invalid format')
+        if (!queue.some(entry => entry.status === 'pending')) return
+        let remoteSales = await listSales(activeWorkspace.projectId, activeWorkspace.branchId)
+        const completedSales = []
+        let networkFailure = false
+        for (const entry of [...queue]) {
+          if (!active || !navigator.onLine) break
+          if (entry.status !== 'pending') continue
+          let completed = remoteSales.find(sale => sale.id === entry.sale.id)
+          if (!completed) {
+            try {
+              completed = await getSaleById(activeWorkspace.projectId, activeWorkspace.branchId, entry.sale.id)
+            } catch (lookupError) {
+              if (isNetworkError(lookupError)) {
+                networkFailure = true
+                setApiOnline(false)
+                break
+              }
+              throw lookupError
+            }
+          }
+          if (!completed) {
+            try {
+              const result = await completeSaleInCloud(activeWorkspace.projectId, activeWorkspace.branchId, entry.sale)
+              completed = {
+                ...result,
+                customer: entry.sale.customer,
+                payment: entry.sale.payment,
+                cashier: entry.sale.cashier,
+                created_at: result.created_at || entry.receipt.created_at,
+              }
+            } catch (saleError) {
+              if (isNetworkError(saleError)) {
+                networkFailure = true
+                setApiOnline(false)
+                break
+              }
+              try {
+                completed = await getSaleById(activeWorkspace.projectId, activeWorkspace.branchId, entry.sale.id)
+                if (!completed) {
+                  const queueIndex = queue.findIndex(queued => queued.sale.id === entry.sale.id)
+                  queue[queueIndex] = {
+                    ...entry,
+                    status: 'needs_review',
+                    error: saleError instanceof Error ? saleError.message : 'Server rejected this queued sale',
+                  }
+                  notify(`Offline sale #${entry.receipt.number} needs review: ${queue[queueIndex].error}`)
+                }
+                if (completed) remoteSales = [completed, ...remoteSales.filter(sale => sale.id !== completed.id)]
+              } catch (verifyError) {
+                const queueIndex = queue.findIndex(queued => queued.sale.id === entry.sale.id)
+                queue[queueIndex] = {
+                  ...entry,
+                  status: 'needs_review',
+                  error: `Could not verify sale status: ${verifyError instanceof Error ? verifyError.message : 'unknown error'}`,
+                }
+                notify(`Offline sale #${entry.receipt.number} needs review`)
+              }
+            }
+          }
+          if (completed) {
+            const authoritativeSale = {
+              ...completed,
+              customer: completed.customer || entry.sale.customer,
+              payment: completed.payment || entry.sale.payment,
+              cashier: completed.cashier || entry.sale.cashier,
+              created_at: completed.created_at || entry.receipt.created_at,
+            }
+            completedSales.push(authoritativeSale)
+            remoteSales = [authoritativeSale, ...remoteSales.filter(sale => sale.id !== authoritativeSale.id)]
+            queue = queue.filter(queued => queued.sale.id !== entry.sale.id)
+          }
+        }
+        if (!active) return
+        writeOfflineValue(queueKey, queue)
+        setQueuedSales(queue)
+        setSales([
+          ...queue.map(entry => ({ ...entry.receipt, status: entry.status })),
+          ...remoteSales.filter(sale => !queue.some(entry => entry.sale.id === sale.id)),
+        ])
+        try {
+          writeOfflineValue(offlineStorageKey('sales', session.user_id, activeWorkspace.projectId, activeWorkspace.branchId), remoteSales)
+        } catch (cacheError) {
+          notify(cacheError.message)
+        }
+        if (completedSales.length) {
+          const refreshedProducts = await listBranchProducts(activeWorkspace.projectId, activeWorkspace.branchId)
+          writeOfflineValue(offlineStorageKey('products', session.user_id, activeWorkspace.projectId, activeWorkspace.branchId), refreshedProducts)
+          setProducts(applyQueuedStock(refreshedProducts, queue))
+        }
+        setApiOnline(!networkFailure && navigator.onLine)
+      } catch (error) {
+        if (active) setApiOnline(false)
+        if (!isNetworkError(error) && active) notify(error instanceof Error ? error.message : 'Offline sales could not sync')
+      } finally {
+        offlineQueueSyncInFlight = false
+      }
+    }
+    const onNetwork = () => { syncQueue() }
+    window.addEventListener('online', onNetwork)
+    window.addEventListener('tajiri-retry-offline-sales', onNetwork)
+    if (navigator.onLine) syncQueue()
+    return () => {
+      active = false
+      window.clearTimeout(retryTimer)
+      window.removeEventListener('online', onNetwork)
+      window.removeEventListener('tajiri-retry-offline-sales', onNetwork)
+    }
   }, [workspaceReady, session, activeWorkspace.projectId, activeWorkspace.branchId])
 
   const saveProductToApi = async (product, method = 'PUT') => {
@@ -1055,12 +1720,29 @@ function App() {
     try {
       const result = await completeSaleInCloud(activeWorkspace.projectId, activeWorkspace.branchId, sale)
 
-      setProducts(prev => prev.map(product => {
+      const authoritativeProducts = products.map(product => {
         const line = result.items.find(item => String(item.product_id) === String(product.id))
-        return line ? { ...product, stock: Number(line.stock_after) } : product
-      }))
+        if (line) return { ...product, stock: Number(line.stock_after) }
+        const queuedQuantity = queuedSales.reduce((quantity, entry) => quantity + entry.sale.items.reduce((lineQuantity, item) => (
+          !item.custom_item && String(item.product_id) === String(product.id)
+            ? lineQuantity + Number(item.quantity || 0)
+            : lineQuantity
+        ), 0), 0)
+        return queuedQuantity ? { ...product, stock: Number(product.stock) + queuedQuantity } : product
+      })
+      const updatedProducts = applyQueuedStock(authoritativeProducts, queuedSales)
+      setProducts(updatedProducts)
       const completedSale = { ...result, customer, payment, cashier: sale.cashier, created_at: result.created_at || new Date().toISOString() }
       setSales(prev => [completedSale, ...prev])
+      try {
+        writeOfflineValue(offlineStorageKey('products', session.user_id, activeWorkspace.projectId, activeWorkspace.branchId), authoritativeProducts)
+        const cachedSales = readOfflineValue(offlineStorageKey('sales', session.user_id, activeWorkspace.projectId, activeWorkspace.branchId), [])
+        if (Array.isArray(cachedSales)) {
+          writeOfflineValue(offlineStorageKey('sales', session.user_id, activeWorkspace.projectId, activeWorkspace.branchId), [completedSale, ...cachedSales.filter(item => item.id !== completedSale.id)])
+        }
+      } catch (cacheError) {
+        notify(cacheError.message)
+      }
       setCurrentOrderNumber(Number(result.number) + 1)
       setCart([]); setDiscount(0); setCashReceived(''); setMpesaPhone('')
       setCardReference(''); setSplitCash(''); setSplitOther('')
@@ -1070,6 +1752,50 @@ function App() {
       notify(`Sale #${result.number} saved • ${payment} payment recorded`)
     } catch (error) {
       setApiOnline(false)
+      if (isNetworkError(error)) {
+        const createdAt = new Date().toISOString()
+        const receipt = {
+          ...sale,
+          subtotal,
+          vat: tax,
+          total,
+          tax_inclusive: posSettings.taxInclusive,
+          project_id: activeWorkspace.projectId,
+          branch_id: activeWorkspace.branchId,
+          created_at: createdAt,
+          status: 'pending',
+          items: cart.map(item => ({
+            product_id: item.customItem && !item.catalogItem ? null : item.id,
+            name: item.name,
+            quantity: item.qty,
+            price: item.price,
+            cost_at_sale: Number(item.cost || 0),
+            tax_rate: Number(item.taxRate ?? vatRate),
+            subtotal: item.price * item.qty,
+            is_custom: item.customItem === true,
+          })),
+        }
+        const entry = { sale, receipt, status: 'pending', created_at: createdAt }
+        try {
+          const queueKey = offlineStorageKey('sales-queue', session.user_id, activeWorkspace.projectId, activeWorkspace.branchId)
+          const queue = readOfflineValue(queueKey, [])
+          if (!Array.isArray(queue)) throw new Error('Saved offline sales queue has an invalid format')
+          writeOfflineValue(queueKey, [...queue.filter(item => item.sale.id !== sale.id), entry])
+          setQueuedSales([...queue.filter(item => item.sale.id !== sale.id), entry])
+        } catch (storageError) {
+          notify(storageError instanceof Error ? storageError.message : 'The sale could not be saved for offline sync')
+          return
+        }
+        setProducts(previous => applyQueuedStock(previous, [entry]))
+        setSales(previous => [receipt, ...previous.filter(item => item.id !== receipt.id)])
+        setCurrentOrderNumber(Number(sale.number) + 1)
+        setCart([]); setDiscount(0); setCashReceived(''); setMpesaPhone('')
+        setCardReference(''); setSplitCash(''); setSplitOther('')
+        setPaymentOpen(false); setModal({ type: 'receipt', sale: receipt })
+        logEvent('pos.charge_queued_offline', { order_id: sale.number, payment, status: 'pending', total })
+        notify(`Sale saved on this device • sync pending`)
+        return
+      }
       notify(error instanceof Error ? error.message : 'Sale failed; your cart is unchanged')
     } finally {
       setSavingSale(false)
@@ -1192,6 +1918,53 @@ function App() {
     notify(`Stock updated: ${updated.name} now has ${updated.stock}`)
   }
 
+  const saveOperatingExpense = async event => {
+    event.preventDefault()
+    const form = event.currentTarget
+    if (!canManageFinance) {
+      notify('Owner or manager access is required to record expenses')
+      return
+    }
+    const data = new FormData(event.currentTarget)
+    const expense = {
+      description: String(data.get('description') || '').trim(),
+      category: String(data.get('category') || '').trim(),
+      amount: Number(data.get('amount')),
+      expense_date: String(data.get('expenseDate') || ''),
+    }
+    if (!expense.description || expense.description.length > 160
+      || !expense.category || expense.category.length > 60
+      || !Number.isFinite(expense.amount) || expense.amount <= 0
+      || !/^\d{4}-\d{2}-\d{2}$/.test(expense.expense_date)
+      || expense.expense_date < profitLossFrom || expense.expense_date > profitLossTo) {
+      setExpenseError('Enter a valid description, category, positive amount, and date within the selected period')
+      return
+    }
+    setExpenseSaving(true)
+    setExpenseError('')
+    try {
+      const saved = await createExpenseInStore(activeWorkspace.projectId, activeWorkspace.branchId, expense)
+      setExpenses(current => [saved, ...current].sort((left, right) => (
+        right.expense_date.localeCompare(left.expense_date)
+        || String(right.created_at).localeCompare(String(left.created_at))
+      )))
+      logEvent('finance.expense_recorded', {
+        expense_id: saved.id,
+        amount: saved.amount,
+        category: saved.category,
+        status: 'success',
+      })
+      form.reset()
+      notify('Operating expense recorded')
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Expense could not be saved'
+      setExpenseError(message)
+      notify(message)
+    } finally {
+      setExpenseSaving(false)
+    }
+  }
+
   const exportCsv = (filename, columns, rows) => {
     const escapeCell = value => `"${String(value ?? '').replace(/"/g, '""')}"`
     const content = [columns, ...rows].map(row => row.map(escapeCell).join(',')).join('\r\n')
@@ -1206,6 +1979,54 @@ function App() {
   const exportReport = name => {
     const dateFor = sale => new Date(sale.created_at).toLocaleString('en-KE')
     const costFor = sale => (sale.items || []).reduce((sum, item) => sum + Number(item.cost_at_sale || 0) * Number(item.quantity || 0), 0)
+    if (name === 'Profit & loss') {
+      if (!canManageFinance) {
+        notify('Profit & Loss expense reports are available to owners and managers')
+        return
+      }
+      if (!profitLossFrom || !profitLossTo || profitLossFrom > profitLossTo) {
+        notify('Choose a valid date range in Finance before exporting the Profit & Loss account')
+        setView('finance')
+        return
+      }
+      if (profitLossSalesLoading || expensesLoading) {
+        notify('Wait for Profit & Loss data to finish loading before exporting')
+        return
+      }
+      if (profitLossSalesError || expenseError) {
+        notify('Resolve the Profit & Loss data loading error before exporting')
+        return
+      }
+      const reportSales = profitLossSales.filter(sale => (
+        !['pending', 'needs_review'].includes(sale.status)
+        && nairobiDateKey(sale.created_at) >= profitLossFrom
+        && nairobiDateKey(sale.created_at) <= profitLossTo
+      ))
+      const reportExpenses = expenses.filter(expense => (
+        expense.expense_date >= profitLossFrom && expense.expense_date <= profitLossTo
+      ))
+      const netSales = reportSales.reduce((sum, sale) => (
+        sum + Number(sale.subtotal || 0) - Number(sale.discount || 0) - (sale.tax_inclusive ? Number(sale.vat || 0) : 0)
+      ), 0)
+      const costOfGoods = reportSales.reduce((sum, sale) => sum + costFor(sale), 0)
+      const expenseTotals = reportExpenses.reduce((totals, expense) => {
+        totals.set(expense.category, (totals.get(expense.category) || 0) + Number(expense.amount || 0))
+        return totals
+      }, new Map())
+      const operatingExpenses = reportExpenses.reduce((sum, expense) => sum + Number(expense.amount || 0), 0)
+      const grossProfit = netSales - costOfGoods
+      const vat = reportSales.reduce((sum, sale) => sum + Number(sale.vat || 0), 0)
+      exportCsv('profit-and-loss', ['Account', 'Category', 'Amount (KSh)', 'Period start', 'Period end'], [
+        ['Net sales (ex VAT)', '', netSales.toFixed(2), profitLossFrom, profitLossTo],
+        ['Cost of goods sold', '', costOfGoods.toFixed(2), profitLossFrom, profitLossTo],
+        ['Gross profit', '', grossProfit.toFixed(2), profitLossFrom, profitLossTo],
+        ...[...expenseTotals].map(([category, amount]) => ['Operating expenses', category, amount.toFixed(2), profitLossFrom, profitLossTo]),
+        ['Total operating expenses', '', operatingExpenses.toFixed(2), profitLossFrom, profitLossTo],
+        ['Net profit / (loss)', '', (grossProfit - operatingExpenses).toFixed(2), profitLossFrom, profitLossTo],
+        ['VAT collected (excluded from revenue)', '', vat.toFixed(2), profitLossFrom, profitLossTo],
+      ])
+      return
+    }
     if (name === 'Inventory valuation') {
       exportCsv('inventory-valuation', ['SKU', 'Product', 'Category', 'Quantity', 'Cost price', 'Stock value'], products.map(product => [
         product.sku || product.barcode, product.name, product.category, product.stock, product.cost, product.stock * product.cost,
@@ -1280,7 +2101,7 @@ function App() {
       <div className="register-toolbar">
         <div className="register-status">
           <div><strong>{activeBranch?.name || 'MAIN REGISTER'}</strong><small>{activeBranch?.station_code || 'POS-01'} · Mode: {activeSellingMode.label}</small></div>
-          <span className={`register-connection ${apiOnline ? 'connected' : 'disconnected'}`}>● {apiOnline ? 'DATABASE CONNECTED' : 'DATABASE OFFLINE'}</span>
+          <span className={`register-connection ${apiOnline ? 'connected' : 'disconnected'}`}>● {apiOnline ? 'DATABASE CONNECTED' : `DATABASE OFFLINE${queuedSales.length ? ` · ${queuedSales.length} queued` : ''}`}</span>
           <span className="register-etims">eTIMS: Setup required</span>
         </div>
         <div className="register-search-controls">
@@ -1377,9 +2198,10 @@ function App() {
   const renderTableView = (title, subtitle, rows) => (
     <section className="page-view"><div className="page-head"><div><small>MANAGEMENT</small><h1>{title}</h1><p>{subtitle}</p></div>{title === 'Products' && <button className="primary" onClick={() => requestManagerApproval({ type: 'product', product: null })}>＋ Add product</button>}{title === 'Employees' && canManageEmployees && <button className="primary" disabled={!isSupabaseConfigured() || !workspaceReady || employeeSaving} onClick={() => { setEmployeesError(''); setModal({ type: 'employee' }) }}>＋ Add employee</button>}</div>
       {title === 'Employees' && (employeesError || (!isSupabaseConfigured() ? 'Connect Supabase to create and manage employee sign-in accounts.' : '')) && <p className="employee-error">{employeesError || 'Connect Supabase to create and manage employee sign-in accounts.'}</p>}
-      {title === 'Products' ? <div className="data-table"><div className="table-row table-title"><span>Product</span><span>Category</span><span>Buy / Sell</span><span>Stock</span><span></span></div>{products.map(p => <div className="table-row" key={p.id}><strong>{p.name}</strong><span>{p.category}</span><span>{money(p.cost)} / {money(p.price)}</span><span className={p.stock <= 10 ? 'danger' : ''}>{p.stock}</span><button onClick={() => openProductModal(p)}>Edit</button></div>)}</div>
+      {title === 'Products' ? <div className="data-table"><div className="table-row table-title"><span>Product</span><span>Category</span><span>Buy / Sell</span><span>Stock</span><span></span></div>{products.length ? products.map(p => <div className="table-row" key={p.id}><strong>{p.name}</strong><span>{p.category}</span><span>{money(p.cost)} / {money(p.price)}</span><span className={p.stock <= 10 ? 'danger' : ''}>{p.stock}</span><button onClick={() => openProductModal(p)}>Edit</button></div>) : <div className="employee-empty">No products in this branch yet. Add a product to get started.</div>}</div>
         : title === 'Employees' ? <div className="data-table employee-table"><div className="table-row table-title"><span>Name</span><span>Email</span><span>Role</span><span>Default branch</span><span>Status</span><span>Actions</span></div>{employees.map(employee => <div className="table-row" key={employee.id}><strong>{employee.name}</strong><span>{employee.email}</span><span>{employee.role === 'manager' ? 'Manager' : 'Cashier'}</span><span>{employee.branch || 'Not assigned'}</span><span>{employee.status}</span><div className="employee-actions">{canManageEmployees ? <><button type="button" className="employee-edit" disabled={employeeSaving} onClick={() => setModal({ type: 'employee', employee })}>Edit</button><button type="button" className="employee-delete" disabled={employeeSaving} onClick={() => deleteEmployee(employee)}>Delete</button></> : <span>Owner only</span>}</div></div>)}{employeesLoading && <div className="employee-empty">Loading employee accounts…</div>}{isSupabaseConfigured() && !employeesLoading && !employees.length && !employeesError && <div className="employee-empty">No employee accounts yet. Add an employee to get started.</div>}</div>
-        : <div className="data-table"><div className="table-row table-title">{rows[0].map((h,i) => <span key={i}>{i === 0 ? title.replace(/s$/, '') : ['Details','Status','Tier'][i-1] || 'Value'}</span>)}</div>{rows.map((row,i) => <div className="table-row" key={i}>{row.map((cell,j)=><span key={j}>{cell}</span>)}</div>)}</div>}
+        : rows.length ? <div className="data-table"><div className="table-row table-title">{rows[0].map((h,i) => <span key={i}>{i === 0 ? title.replace(/s$/, '') : ['Details','Status','Tier'][i-1] || 'Value'}</span>)}</div>{rows.map((row,i) => <div className="table-row" key={i}>{row.map((cell,j)=><span key={j}>{cell}</span>)}</div>)}</div>
+        : <div className="empty-state"><strong>No {title.toLowerCase()} yet</strong><span>{title === 'Stock levels' ? 'Add products to this branch to see stock here.' : 'Records will appear here when available.'}</span>{title === 'Stock levels' && <button className="primary" onClick={() => requestManagerApproval({ type: 'product', product: null })}>Add a product</button>}</div>}
     </section>
   )
 
@@ -1426,9 +2248,7 @@ function App() {
   )
 
   const renderFinance = () => {
-    const dateKey = value => new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Africa/Nairobi', year: 'numeric', month: '2-digit', day: '2-digit',
-    }).format(new Date(value))
+    const dateKey = nairobiDateKey
     const todayKey = dateKey(currentTime)
     const today = sales.filter(sale => dateKey(sale.created_at) === todayKey)
     const totalByMethod = method => today.filter(sale => sale.payment === method).reduce((sum, sale) => sum + Number(sale.total || 0), 0)
@@ -1438,9 +2258,75 @@ function App() {
     const card = totalByMethod('Card')
     const split = totalByMethod('Split')
     const vat = today.reduce((sum, sale) => sum + Number(sale.vat || 0), 0)
+    const validProfitLossRange = Boolean(profitLossFrom && profitLossTo && profitLossFrom <= profitLossTo)
+    const reportSales = validProfitLossRange ? profitLossSales.filter(sale => (
+      !['pending', 'needs_review'].includes(sale.status)
+      && dateKey(sale.created_at) >= profitLossFrom
+      && dateKey(sale.created_at) <= profitLossTo
+    )) : []
+    const reportExpenses = validProfitLossRange ? expenses.filter(expense => (
+      expense.expense_date >= profitLossFrom && expense.expense_date <= profitLossTo
+    )) : []
+    const netSales = reportSales.reduce((sum, sale) => (
+      sum + Number(sale.subtotal || 0) - Number(sale.discount || 0) - (sale.tax_inclusive ? Number(sale.vat || 0) : 0)
+    ), 0)
+    const costOfGoods = reportSales.reduce((sum, sale) => sum + (sale.items || []).reduce((cost, item) => (
+      cost + Number(item.cost_at_sale || 0) * Number(item.quantity || 0)
+    ), 0), 0)
+    const grossProfitForPeriod = netSales - costOfGoods
+    const operatingExpenses = reportExpenses.reduce((sum, expense) => sum + Number(expense.amount || 0), 0)
+    const netProfit = grossProfitForPeriod - operatingExpenses
+    const vatForPeriod = reportSales.reduce((sum, sale) => sum + Number(sale.vat || 0), 0)
+    const expenseTotals = reportExpenses.reduce((totals, expense) => {
+      totals.set(expense.category, (totals.get(expense.category) || 0) + Number(expense.amount || 0))
+      return totals
+    }, new Map())
+    const exportProfitLoss = () => exportReport('Profit & loss')
     return <section className="page-view"><div className="page-head"><div><small>FINANCIALS</small><h1>Finance</h1><p>Recorded transactions for today</p></div><button className="primary" onClick={() => exportReport('Sales summary')}>Export sales</button></div>
       <div className="metric-grid"><Metric label="Gross profit" value={money(grossProfit)} change="Before operating expenses" /><Metric label="Cash sales" value={money(cash)} change="Recorded at checkout" /><Metric label="M-Pesa sales" value={money(mpesa)} change="Manually recorded" /><Metric label="VAT collected" value={money(vat)} change={`${today.length} transactions`} /></div>
-      <div className="panel"><div className="panel-head"><h3>Today's reconciliation</h3><span>{apiOnline ? 'Database connected' : 'Database offline'}</span></div><div className="reconcile"><div><span>Cash</span><strong>{money(cash)}</strong></div><div><span>M-Pesa</span><strong>{money(mpesa)}</strong></div><div><span>Card</span><strong>{money(card)}</strong></div><div><span>Split tender</span><strong>{money(split)}</strong></div><div><span>VAT</span><strong>{money(vat)}</strong></div><div><span>Gross profit</span><strong>{money(grossProfit)}</strong></div></div><p className="finance-notice">Expenses, customer credit, and payment-provider settlement are not connected yet.</p></div>
+      <div className="panel"><div className="panel-head"><h3>Today's reconciliation</h3><span>{apiOnline ? 'Database connected' : 'Database offline'}</span></div><div className="reconcile"><div><span>Cash</span><strong>{money(cash)}</strong></div><div><span>M-Pesa</span><strong>{money(mpesa)}</strong></div><div><span>Card</span><strong>{money(card)}</strong></div><div><span>Split tender</span><strong>{money(split)}</strong></div><div><span>VAT</span><strong>{money(vat)}</strong></div><div><span>Gross profit</span><strong>{money(grossProfit)}</strong></div></div></div>
+      <section className="panel profit-loss-panel">
+        {canManageFinance ? <>
+        <div className="panel-head"><div><h3>Profit & Loss Account</h3><span>Branch: {activeBranch?.name || 'Current branch'} · Revenue excludes VAT</span></div><button type="button" className="primary" onClick={exportProfitLoss} disabled={!validProfitLossRange || profitLossSalesLoading || expensesLoading || Boolean(profitLossSalesError || expenseError)}>Export P&amp;L</button></div>
+        <div className="profit-loss-filters">
+          <label>From<input type="date" value={profitLossFrom} max={profitLossTo || undefined} onChange={event => setProfitLossFrom(event.target.value)} /></label>
+          <label>To<input type="date" value={profitLossTo} min={profitLossFrom || undefined} onChange={event => setProfitLossTo(event.target.value)} /></label>
+          <span>{validProfitLossRange ? `${reportSales.length} completed sales · ${reportExpenses.length} expenses` : 'Choose a valid date range'}</span>
+        </div>
+        <div className="metric-grid profit-loss-metrics">
+          <Metric label="Net sales (ex VAT)" value={money(netSales)} change={`${reportSales.length} completed transactions`} />
+          <Metric label="Cost of goods sold" value={money(costOfGoods)} change="Recorded cost at time of sale" />
+          <Metric label="Gross profit" value={money(grossProfitForPeriod)} change="Net sales less cost of goods" warn={grossProfitForPeriod < 0} />
+          <Metric label="Operating expenses" value={money(operatingExpenses)} change={`${reportExpenses.length} recorded expenses`} />
+          <Metric label="Net profit / (loss)" value={money(netProfit)} change="Gross profit less operating expenses" warn={netProfit < 0} />
+          <Metric label="VAT collected" value={money(vatForPeriod)} change="Reported separately; not counted as revenue" />
+        </div>
+        {profitLossSalesLoading && <p className="finance-notice">Loading completed sales for this period…</p>}
+        {profitLossSalesError && <p className="employee-error">Sales could not be loaded: {profitLossSalesError}</p>}
+        {expensesLoading && <p className="finance-notice">Loading expense records…</p>}
+        {!validProfitLossRange && <p className="employee-error">Choose a valid date range to view this account.</p>}
+        {expenseError && <p className="employee-error">{expenseError}</p>}
+        {validProfitLossRange && <div className="profit-loss-lines">
+          <div><span>Net sales (excluding VAT)</span><strong>{money(netSales)}</strong></div>
+          <div><span>Less: cost of goods sold</span><strong>− {money(costOfGoods)}</strong></div>
+          <div className="profit-loss-subtotal"><span>Gross profit</span><strong>{money(grossProfitForPeriod)}</strong></div>
+          {[...expenseTotals].map(([category, amount]) => <div key={category}><span>Less: {category}</span><strong>− {money(amount)}</strong></div>)}
+          <div className="profit-loss-total"><span>Net profit / (loss)</span><strong>{money(netProfit)}</strong></div>
+        </div>}
+        <form className="expense-entry-form" onSubmit={saveOperatingExpense}>
+            <h4>Record an operating expense</h4>
+            <div className="expense-entry-fields">
+              <label>Description<input name="description" maxLength="160" placeholder="e.g. Shop rent" required /></label>
+              <label>Category<select name="category" defaultValue="Other" required>{['Rent', 'Salaries & wages', 'Transport', 'Utilities', 'Supplies', 'Maintenance', 'Marketing', 'Other'].map(category => <option key={category}>{category}</option>)}</select></label>
+              <label>Amount (KSh)<input name="amount" type="number" min="0.01" step="0.01" placeholder="0.00" required /></label>
+              <label>Date<input name="expenseDate" type="date" min={profitLossFrom} max={profitLossTo} defaultValue={profitLossTo} required /></label>
+              <button className="primary" type="submit" disabled={expenseSaving || expensesLoading || !validProfitLossRange || !apiOnline}>{expenseSaving ? 'Saving…' : 'Add expense'}</button>
+            </div>
+            {!apiOnline && <p className="finance-notice">Connect to the database to record an expense.</p>}
+        </form>
+        {reportExpenses.length > 0 && <div className="expense-list"><h4>Recorded expenses</h4>{reportExpenses.map(expense => <div className="expense-row" key={expense.id}><div><strong>{expense.description}</strong><small>{expense.expense_date} · {expense.category}</small></div><strong>{money(expense.amount)}</strong></div>)}</div>}
+        </> : <div><h3>Profit &amp; Loss Account</h3><p className="finance-notice">Profit &amp; Loss details are available to owners and managers.</p></div>}
+      </section>
     </section>
   }
 
@@ -1479,11 +2365,46 @@ function App() {
     if (view === 'employees') return canManageEmployees
       ? renderTableView('Employees','Create and manage manager and cashier sign-in accounts',[])
       : renderDashboard()
-    if (view === 'orders') return <section className="page-view"><div className="page-head"><div><small>SALES</small><h1>Held orders</h1><p>Resume parked sales</p></div></div>{held.length ? held.map(o => <button className="held-card" key={o.id} onClick={() => { setCart(o.cart); setDiscount(o.discount || 0); setHeld(prev => prev.filter(x => x.id !== o.id)); setCurrentOrderNumber(o.number); setView('sales') }}><strong>Order #{o.number}</strong><span>{o.customer}</span><span>{o.cart.length} items</span><b>{money(o.cart.reduce((s,i)=>s+i.price*i.qty,0))}</b></button>) : <div className="empty-state"><strong>No held orders</strong><span>Park an active sale with F9</span></div>}</section>
+    if (view === 'orders') return <section className="page-view"><div className="page-head"><div><small>SALES</small><h1>Held orders</h1><p>Resume parked sales and review offline receipts</p></div></div>{held.length ? held.map(o => <button className="held-card" key={o.id} onClick={() => { setCart(o.cart); setDiscount(o.discount || 0); setHeld(prev => prev.filter(x => x.id !== o.id)); setCurrentOrderNumber(o.number); setView('sales') }}><strong>Order #{o.number}</strong><span>{o.customer}</span><span>{o.cart.length} items</span><b>{money(o.cart.reduce((s,i)=>s+i.price*i.qty,0))}</b></button>) : <div className="empty-state"><strong>No held orders</strong><span>Park an active sale with F9</span></div>}
+      {queuedSales.length > 0 && <div className="panel offline-queue"><div className="panel-head"><div><h3>Offline sales queue</h3><span>{queuedSales.length} receipt{queuedSales.length === 1 ? '' : 's'} saved on this device</span></div><button type="button" onClick={retryQueuedSales} disabled={!apiOnline && !navigator.onLine}>Retry sync</button></div>{queuedSales.map(entry => <div className="offline-queue-row" key={entry.sale.id}><div><strong>Receipt #{entry.receipt.number} · {money(entry.receipt.total)}</strong><small>{entry.receipt.customer} · {new Date(entry.created_at).toLocaleString('en-KE')}</small>{entry.error && <small className="offline-queue-error">{entry.error}</small>}</div><span className={`offline-queue-status ${entry.status}`}>{entry.status === 'needs_review' ? 'Needs review' : 'Sync pending'}</span></div>)}</div>}
+    </section>
     if (view === 'branches') return renderBranches()
     if (view === 'reports') return <section className="page-view"><div className="page-head"><div><small>REPORTS</small><h1>Reports</h1><p>Export completed sales and current inventory</p></div></div><div className="report-grid">{['Sales summary','Profit & loss','VAT report','M-Pesa reconciliation','Inventory valuation','Employee performance'].map(name => <button className="report-card" key={name} onClick={() => exportReport(name)}><span>▥</span><strong>{name}</strong><small>Download CSV</small></button>)}</div><div className="panel recent-sales"><div className="panel-head"><h3>Recent sales</h3><span>{sales.length} recorded</span></div>{sales.length ? <div className="data-table"><div className="table-row table-title"><span>Receipt</span><span>Date</span><span>Cashier</span><span>Payment</span><span>Total</span></div>{sales.slice(0, 20).map(sale => <div className="table-row" key={sale.id}><strong>#{sale.number}</strong><span>{new Date(sale.created_at).toLocaleString('en-KE')}</span><span>{sale.cashier || 'Unknown'}</span><span>{sale.payment}</span><strong>{money(sale.total)}</strong></div>)}</div> : <div className="empty-state"><strong>No sales recorded yet</strong><span>Completed sales will show here</span></div>}</div></section>
     if (view === 'ai') return renderAi()
+    if (view === 'help') return <section className="page-view help-page">
+      <div className="page-head"><div><small>TAJIRI POS</small><h1>Help & About</h1><p>Quick guidance for running your register.</p></div></div>
+      <div className="help-grid">
+        <article className="panel help-about"><small>ABOUT THIS POS</small><h2>Tajiri POS</h2><p>A point-of-sale workspace for checkout, stock control, branches, employees, and sales reporting.</p><div className="help-owner"><span>Business owner</span><strong>Dan Onyango</strong></div><small>Currency and tax are configured for your business in Settings.</small></article>
+        <article className="panel"><small>QUICK START</small><h2>Make a sale</h2><ol><li>Choose the correct branch and register.</li><li>Search or scan a barcode to add products.</li><li>Review quantities, discounts, VAT, and payment details.</li><li>Complete payment and keep or print the receipt.</li></ol></article>
+        <article className="panel"><small>MANAGE YOUR STORE</small><h2>Stock, team & reports</h2><ul><li>Use <strong>Products</strong> to update the catalog and prices.</li><li>Use <strong>Inventory</strong> to record stock changes.</li><li>Use <strong>Employees</strong> and <strong>Branches</strong> to manage access and locations.</li><li>Use <strong>Dashboard</strong> and <strong>Reports</strong> to review business activity.</li></ul></article>
+        <article className="panel"><small>OFFLINE & SECURITY</small><h2>Use on your device</h2><ul><li>Install Tajiri POS from your browser menu to add it to your device.</li><li>After a successful first sign-in, a saved device PIN can unlock that device.</li><li>New devices still require the account email and password.</li><li>Saved offline sales sync when internet returns; rejected sales remain in Orders for review.</li></ul><button className="primary" type="button" onClick={installApp}>{deferredInstallPrompt ? 'Install app' : 'Install on this device'}</button>{installInstructionsOpen && <p className="install-help-copy">{installInstructions}</p>}<button className="quiz-reset-button" type="button" onClick={resetQuiz}>Reset onboarding quiz</button></article>
+      </div>
+      <div className="panel app-update-panel"><div><small>APP VERSION</small><h2>Keep Tajiri up to date</h2><p>Check for the latest register features and fixes. When an update is found, Tajiri will refresh after installation.</p>{updateCheckStatus && <span role="status">{updateCheckStatus}</span>}{updateCheckError && <span className="auth-error" role="alert">{updateCheckError}</span>}</div><button className="primary" type="button" onClick={checkForAppUpdates}>{updateCheckStatus.startsWith('Checking') ? 'Checking…' : 'Check for updates'}</button></div>
+    </section>
     return renderDashboard()
+  }
+
+  if (!quizPassed) {
+    const currentQuestion = quizQuestions[quizIndex]
+    return <main className="onboarding-screen">
+      <section className="onboarding-card" aria-labelledby="onboarding-title">
+        <header className="onboarding-header">
+          <div className="onboarding-brand-mark">T</div>
+          <div><small>TAJIRI POS · QUICK START</small><h1 id="onboarding-title">Welcome to Tajiri POS</h1></div>
+          {!isInstalledPwa() && <button className="onboarding-install" type="button" onClick={installApp}>{deferredInstallPrompt ? 'Install app' : 'Install help'}</button>}
+        </header>
+        <p className="onboarding-intro">Answer this short register basics quiz to continue. You need 80% to pass.</p>
+        {installInstructionsOpen && <p className="onboarding-install-help">{installInstructions}</p>}
+        {quizLoading ? <p className="onboarding-status" role="status">Loading onboarding questions…</p>
+          : quizError ? <div className="onboarding-feedback" role="alert"><p>{quizError}</p><button className="onboarding-primary" type="button" onClick={() => { setQuizLoading(true); setQuizError(''); setQuizLoadAttempt(attempt => attempt + 1) }}>Retry loading questions</button></div>
+            : quizResult ? <div className="onboarding-feedback" role="status"><h2>Not quite yet</h2><p>You scored {quizResult.score} of {quizQuestions.length} ({quizResult.percent}%). You need 80% to unlock the register.</p><button className="onboarding-primary" type="button" onClick={retryQuiz}>Try again</button></div>
+              : currentQuestion && <div className="onboarding-question">
+                <p className="onboarding-progress">Question {quizIndex + 1} of {quizQuestions.length}</p>
+                <h2>{currentQuestion.q}</h2>
+                <div className="onboarding-options">{currentQuestion.options.map(option => <button className="onboarding-option" key={option} type="button" onClick={() => answerQuizQuestion(option)}>{option}</button>)}</div>
+              </div>}
+      </section>
+    </main>
   }
 
   if (!authReady && !session) return <div className={`auth-screen theme-${theme}`}><div className="auth-card"><h1>Preparing register…</h1><p>Checking Supabase authentication</p></div></div>
@@ -1502,6 +2423,20 @@ function App() {
     </div>
   )
 
+  if (session && pinSetupUser) return (
+    <div className={`auth-screen theme-${theme}`} style={{ '--auth-bg': `url(${heroImage})` }}>
+      <div className="auth-brand"><div className="auth-brand-mark">T<span /></div><div className="auth-eyebrow"><span />TAJIRI BUSINESS OS</div><strong>Secure this device.</strong><p>Choose a local register PIN. It unlocks only this device and does not replace your account password on other devices.</p></div>
+      <form className="auth-card" onSubmit={finishDevicePinSetup}>
+        <div className="auth-card-top"><span className="auth-status-dot" /><span>DEVICE SETUP</span></div>
+        <small>REGISTER SECURITY</small><h1>Create your device PIN</h1>
+        <label>New PIN<input name="devicePin" type="password" inputMode="numeric" pattern="[0-9]*" maxLength="6" autoComplete="new-password" placeholder="4–6 digits" required /></label>
+        <label>Confirm PIN<input name="confirmDevicePin" type="password" inputMode="numeric" pattern="[0-9]*" maxLength="6" autoComplete="new-password" placeholder="Enter it again" required /></label>
+        {pinSetupError && <p className="auth-error">{pinSetupError}</p>}
+        <button className="auth-primary" type="submit">Save PIN on this device</button>
+      </form>
+    </div>
+  )
+
   if (!session || locked) return (
     <div className={`auth-screen theme-${theme}`} style={{ '--auth-bg': `url(${heroImage})` }}>
       <div className="auth-brand">
@@ -1516,11 +2451,30 @@ function App() {
           <span><b>•</b> Clear reports</span>
         </div>
       </div>
-      {locked ? <form className="auth-card pin-card" onSubmit={unlock}>
+      {locked ? pinFallbackToPassword ? <form className="auth-card" onSubmit={verifyPasswordAfterPinFailure}>
+        <div className="auth-avatar">{session?.actor || 'JM'}</div><small>PIN NOT ACCEPTED</small><h1>Verify your password</h1>
+        <p>Enter the account password to continue. The register stays locked until it is verified.</p>
+        <label>Email<span className="auth-input"><i>@</i><input name="email" type="email" value={session?.email || ''} autoComplete="username" readOnly required /></span></label>
+        <label>Password<span className="auth-input"><i>•</i><input name="password" type="password" autoComplete="current-password" placeholder="Enter account password" required /></span></label>
+        {authError && <p className="auth-error">{authError}</p>}<button className="auth-primary" type="submit">Verify password and unlock</button>
+        <button className="auth-link" type="button" onClick={() => { setPinFallbackToPassword(false); setPin(''); setAuthError('') }}>Try PIN again</button>
+      </form> : <form className="auth-card pin-card" onSubmit={unlock}>
         <div className="auth-avatar">{session?.actor || 'JM'}</div><small>REGISTER LOCKED</small><h1>Enter your PIN</h1>
         <input className="pin-input" type="password" inputMode="numeric" pattern="[0-9]*" maxLength="6" value={pin} onChange={e => setPin(e.target.value.replace(/\D/g,''))} placeholder="••••" autoFocus />
+        <div className="pin-keypad" aria-label="On-screen PIN keypad">
+          {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'clear', '0', 'backspace'].map(key => (
+            <button
+              type="button"
+              key={key}
+              aria-label={key === 'clear' ? 'Clear PIN' : key === 'backspace' ? 'Delete last PIN digit' : `Enter ${key}`}
+              onClick={() => updatePinFromKeypad(key)}
+            >
+              {key === 'clear' ? 'Clear' : key === 'backspace' ? '⌫' : key}
+            </button>
+          ))}
+        </div>
         {authError && <p className="auth-error">{authError}</p>}<button className="auth-primary" type="submit">Unlock register</button>
-        <button className="auth-link" type="button" onClick={logout}>Sign in with account</button>
+        <button className="auth-link" type="button" onClick={logout}>Use email and password instead</button>
       </form> : <form className="auth-card" onSubmit={authMode === 'signup' ? signup : login}>
         <div className="auth-card-top"><span className="auth-status-dot" /><span>{authMode === 'signup' ? 'NEW STORE' : 'STORE ACCESS'}</span></div>
         <small>{authMode === 'signup' ? 'CREATE BUSINESS ACCOUNT' : 'WELCOME BACK'}</small>
@@ -1537,6 +2491,11 @@ function App() {
         <button className="auth-link" type="button" onClick={() => { setAuthError(''); setAuthMessage(''); setAuthMode(authMode === 'signup' ? 'login' : 'signup') }}>{authMode === 'signup' ? 'Already have an account? Sign in' : 'New owner? Create a business account'}</button>
         {authMode === 'login' && <div className="demo-users"><span className="auth-security-icon">◆</span><span>Protected store access</span></div>}
       </form>}
+      {showInstallPrompt && <section className="install-nudge" aria-label="Install Tajiri POS">
+        <div><strong>Install Tajiri POS?</strong><p>{installInstructionsOpen ? installInstructions : 'Add Tajiri to your device for quick access. The register saves its app shell for offline use.'}</p></div>
+        <button type="button" className="install-nudge-primary" onClick={installApp}>{deferredInstallPrompt ? 'Install app' : 'Install on this device'}</button>
+        <button type="button" className="install-nudge-dismiss" onClick={dismissInstallPrompt}>Not now</button>
+      </section>}
     </div>
   )
 
@@ -1557,10 +2516,10 @@ function App() {
     <main className="main"><header className="topbar"><div><small>{activeBusinessName.toUpperCase()}</small><h1>{view === 'sales' ? (posSettings.sellingMode === 'restaurant' ? 'New Ticket' : 'New Sale') : nav.find(n => n[0] === view)?.[2] || 'Dashboard'}</h1></div><div className="top-actions"><div className="workspace-switcher"><select aria-label="Active project" value={activeWorkspace.projectId} disabled={!['owner', 'manager', 'admin'].includes(String(session.role).toLowerCase())} onChange={event => {
       const project = workspaces.find(item => item.id === event.target.value)
       if (project?.branches[0]) switchWorkspace(project.id, project.branches[0].id)
-    }}>{workspaces.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select><select aria-label="Active branch" value={activeWorkspace.branchId} disabled={!['owner', 'manager', 'admin'].includes(String(session.role).toLowerCase())} onChange={event => switchWorkspace(activeWorkspace.projectId, event.target.value)}>{(activeProject?.branches || []).map(branch => <option key={branch.id} value={branch.id}>{branch.name} · {branch.station_code}</option>)}</select></div><button className="hold" onClick={holdOrder}>Ⅱ Hold <kbd>F9</kbd></button><button className={`sync ${apiOnline ? '' : 'offline'}`}>● {apiOnline ? 'Synced' : 'Offline'}</button><button className="settings-button" title="Settings" onClick={openSettings}>⚙ <span>Settings</span></button><button className="bell" title="Lock register" onClick={() => { logEvent('auth.pin_lock', { status: 'locked' }); lockScreen('Register locked') }}>♢</button></div></header>{renderView()}</main>
+    }}>{workspaces.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select><select aria-label="Active branch" value={activeWorkspace.branchId} disabled={!['owner', 'manager', 'admin'].includes(String(session.role).toLowerCase())} onChange={event => switchWorkspace(activeWorkspace.projectId, event.target.value)}>{(activeProject?.branches || []).map(branch => <option key={branch.id} value={branch.id}>{branch.name} · {branch.station_code}</option>)}</select></div><button className="hold" onClick={holdOrder}>Ⅱ Hold <kbd>F9</kbd></button><button className={`sync ${apiOnline ? '' : 'offline'}`} onClick={() => queuedSales.length && setView('orders')} title={queuedSales.length ? 'View offline sales' : 'Connection status'}>● {queuedSales.length ? `${queuedSales.length} pending` : apiOnline ? 'Synced' : 'Offline'}</button><button className="settings-button" title="Settings" onClick={openSettings}>⚙ <span>Settings</span></button><button className="bell" title="Lock register" onClick={() => { logEvent('auth.pin_lock', { status: 'locked' }); lockScreen('Register locked') }}>♢</button></div></header>{renderView()}</main>
 
     <nav className="mobile-bottom-nav" aria-label="Primary navigation">
-      {nav.filter(([id]) => ['sales', 'dashboard', 'orders', 'products', 'inventory'].includes(id)).map(([id, icon, label]) => (
+      {nav.filter(([id]) => ['sales', 'dashboard', 'orders', 'products', 'inventory', 'help'].includes(id)).map(([id, icon, label]) => (
         <button type="button" key={id} className={view === id ? 'active' : ''} onClick={() => setView(id)}>
           <span>{icon}</span><b>{label}</b>
         </button>

@@ -220,6 +220,65 @@ export async function listSales(projectId, branchId, projectScope = false) {
   }))
 }
 
+export async function listSalesForPeriod(projectId, branchId, from, to) {
+  if (shouldUseLocalApi()) {
+    const params = new URLSearchParams({ from, to })
+    const data = await apiRequest(`/api/sales.php?${params}`, {
+      headers: apiHeaders(projectId, branchId),
+    })
+    return data.sales
+  }
+
+  const fromUtc = new Date(`${from}T00:00:00+03:00`).toISOString()
+  const toExclusive = new Date(`${to}T00:00:00+03:00`)
+  toExclusive.setUTCDate(toExclusive.getUTCDate() + 1)
+  const toUtc = toExclusive.toISOString()
+  const pageSize = 500
+  const sales = []
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await client()
+      .from('sales')
+      .select('*,items:sale_items(product_id,name,quantity,price,cost_at_sale,tax_rate,subtotal,is_custom),branch:branches(name)')
+      .eq('project_id', projectId)
+      .eq('branch_id', branchId)
+      .gte('created_at', fromUtc)
+      .lt('created_at', toUtc)
+      .order('created_at', { ascending: true })
+      .range(offset, offset + pageSize - 1)
+    if (error) throw error
+    sales.push(...data)
+    if (data.length < pageSize) break
+  }
+  return sales.map(sale => ({
+    ...sale,
+    branch_name: sale.branch?.name || '',
+    items: sale.items || [],
+  }))
+}
+
+export async function getSaleById(projectId, branchId, saleId) {
+  if (shouldUseLocalApi()) {
+    const data = await apiRequest(`/api/sales.php?id=${encodeURIComponent(saleId)}`, {
+      headers: apiHeaders(projectId, branchId),
+    })
+    return data.sale
+  }
+  const { data, error } = await client()
+    .from('sales')
+    .select('*,items:sale_items(product_id,name,quantity,price,cost_at_sale,tax_rate,subtotal,is_custom),branch:branches(name)')
+    .eq('project_id', projectId)
+    .eq('branch_id', branchId)
+    .eq('id', saleId)
+    .maybeSingle()
+  if (error) throw error
+  if (!data) return null
+  return {
+    ...data,
+    branch_name: data.branch?.name || '',
+    items: data.items || [],
+  }
+}
+
 export async function completeSale(projectId, branchId, sale) {
   if (shouldUseLocalApi()) {
     const data = await apiRequest('/api/sales.php', {
@@ -233,6 +292,45 @@ export async function completeSale(projectId, branchId, sale) {
     p_project_id: projectId,
     p_branch_id: branchId,
     p_sale: sale,
+  }))
+}
+
+export async function listExpenses(projectId, branchId, from, to) {
+  if (shouldUseLocalApi()) {
+    const params = new URLSearchParams({ from, to })
+    const data = await apiRequest(`/api/expenses.php?${params}`, {
+      headers: apiHeaders(projectId, branchId),
+    })
+    return data.expenses
+  }
+  const { data, error } = await client()
+    .from('operating_expenses')
+    .select('id,project_id,branch_id,description,category,amount,expense_date,created_at')
+    .eq('project_id', projectId)
+    .eq('branch_id', branchId)
+    .gte('expense_date', from)
+    .lte('expense_date', to)
+    .order('expense_date', { ascending: false })
+    .order('created_at', { ascending: false })
+  if (error) throw error
+  return data
+}
+
+export async function createExpense(projectId, branchId, expense) {
+  if (shouldUseLocalApi()) {
+    return apiRequest('/api/expenses.php', {
+      method: 'POST',
+      headers: apiHeaders(projectId, branchId, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify(expense),
+    })
+  }
+  return unwrap(await client().rpc('record_operating_expense', {
+    p_project_id: projectId,
+    p_branch_id: branchId,
+    p_description: expense.description,
+    p_category: expense.category,
+    p_amount: expense.amount,
+    p_expense_date: expense.expense_date,
   }))
 }
 

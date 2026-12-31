@@ -59,15 +59,63 @@ try {
     }
 
     if ($_SERVER['REQUEST_METHOD'] === 'GET') {
+        $requestedSaleId = trim((string) ($_GET['id'] ?? ''));
+        if ($requestedSaleId !== '') {
+            $saleStatement = $pdo->prepare(
+                'SELECT * FROM sales WHERE project_id = :project_id AND branch_id = :branch_id AND id = :id'
+            );
+            $saleStatement->execute([
+                ':project_id' => $context['project_id'],
+                ':branch_id' => $context['branch_id'],
+                ':id' => $requestedSaleId,
+            ]);
+            $sale = $saleStatement->fetch();
+            if ($sale) {
+                $itemQuery = $pdo->prepare(
+                    'SELECT product_id, name, quantity, price, cost_at_sale, tax_rate, subtotal FROM sale_items WHERE sale_id = :sale_id'
+                );
+                $itemQuery->execute([':sale_id' => $sale['id']]);
+                $sale['items'] = $itemQuery->fetchAll();
+            }
+            jsonResponse(['sale' => $sale ?: null]);
+        }
         $projectScope = ($_GET['scope'] ?? '') === 'project';
-        $salesStatement = $pdo->prepare($projectScope
-            ? 'SELECT s.*, b.name AS branch_name
-               FROM sales s LEFT JOIN branches b ON b.id = s.branch_id
-               WHERE s.project_id = :project_id ORDER BY s.number DESC LIMIT 2000'
-            : 'SELECT * FROM sales WHERE project_id = :project_id AND branch_id = :branch_id ORDER BY number DESC LIMIT 500');
+        $hasDateRange = isset($_GET['from']) || isset($_GET['to']);
+        if ($hasDateRange) {
+            $from = (string) ($_GET['from'] ?? '');
+            $to = (string) ($_GET['to'] ?? '');
+            $timezone = new DateTimeZone('Africa/Nairobi');
+            $fromDate = DateTimeImmutable::createFromFormat('!Y-m-d', $from, $timezone);
+            $toDate = DateTimeImmutable::createFromFormat('!Y-m-d', $to, $timezone);
+            if (!$fromDate || !$toDate
+                || $fromDate->format('Y-m-d') !== $from
+                || $toDate->format('Y-m-d') !== $to
+                || $from > $to) {
+                jsonResponse(['message' => 'Select a valid sales date range'], 422);
+            }
+            $fromUtc = $fromDate->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+            $toUtc = $toDate->modify('+1 day')->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+            $salesStatement = $pdo->prepare(
+                'SELECT * FROM sales
+                 WHERE project_id = :project_id AND branch_id = :branch_id
+                   AND datetime(created_at) >= datetime(:from_date)
+                   AND datetime(created_at) < datetime(:to_date)
+                 ORDER BY created_at ASC'
+            );
+        } else {
+            $salesStatement = $pdo->prepare($projectScope
+                ? 'SELECT s.*, b.name AS branch_name
+                   FROM sales s LEFT JOIN branches b ON b.id = s.branch_id
+                   WHERE s.project_id = :project_id ORDER BY s.number DESC LIMIT 2000'
+                : 'SELECT * FROM sales WHERE project_id = :project_id AND branch_id = :branch_id ORDER BY number DESC LIMIT 500');
+        }
         $params = [':project_id' => $context['project_id']];
-        if (!$projectScope) {
+        if (!$projectScope || $hasDateRange) {
             $params[':branch_id'] = $context['branch_id'];
+        }
+        if ($hasDateRange) {
+            $params[':from_date'] = $fromUtc;
+            $params[':to_date'] = $toUtc;
         }
         $salesStatement->execute($params);
         $sales = $salesStatement->fetchAll();

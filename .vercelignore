@@ -1,0 +1,7 @@
+.env
+.env.*
+!.env.example
+!.env.oracle.example
+node_modules
+dist
+*.pdf

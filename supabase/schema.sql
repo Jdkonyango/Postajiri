@@ -103,6 +103,22 @@ create table if not exists public.sale_items (
 
 create index if not exists sale_items_sale_idx on public.sale_items (sale_id);
 
+create table if not exists public.operating_expenses (
+  id uuid primary key default gen_random_uuid(),
+  project_id text not null references public.projects(id) on delete cascade,
+  branch_id text not null,
+  description text not null check (length(btrim(description)) between 1 and 160),
+  category text not null check (length(btrim(category)) between 1 and 60),
+  amount numeric(12, 2) not null check (amount > 0),
+  expense_date date not null,
+  created_by uuid not null default auth.uid() references auth.users(id),
+  created_at timestamptz not null default now(),
+  foreign key (project_id, branch_id) references public.branches(project_id, id)
+);
+
+create index if not exists operating_expenses_scope_date_idx
+  on public.operating_expenses (project_id, branch_id, expense_date desc);
+
 create or replace function public.is_project_member(
   p_project_id text,
   p_roles text[] default array['owner', 'manager', 'cashier']::text[]
@@ -626,6 +642,51 @@ begin
 end;
 $$;
 
+create or replace function public.record_operating_expense(
+  p_project_id text,
+  p_branch_id text,
+  p_description text,
+  p_category text,
+  p_amount numeric,
+  p_expense_date date
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_expense public.operating_expenses%rowtype;
+begin
+  if not public.is_project_member(p_project_id, array['owner', 'manager']::text[]) then
+    raise exception 'Owner or manager access is required to record expenses';
+  end if;
+  if not exists (
+    select 1 from public.branches
+    where project_id = p_project_id and id = p_branch_id
+  ) then
+    raise exception 'Branch not found in this project';
+  end if;
+  if length(btrim(coalesce(p_description, ''))) not between 1 and 160
+    or length(btrim(coalesce(p_category, ''))) not between 1 and 60
+    or p_amount is null or p_amount <= 0
+    or p_expense_date is null then
+    raise exception 'Enter a description, category, positive amount, and valid date';
+  end if;
+
+  insert into public.operating_expenses (
+    project_id, branch_id, description, category, amount, expense_date, created_by
+  )
+  values (
+    p_project_id, p_branch_id, btrim(p_description), btrim(p_category),
+    round(p_amount, 2), p_expense_date, auth.uid()
+  )
+  returning * into v_expense;
+
+  return to_jsonb(v_expense);
+end;
+$$;
+
 alter table public.projects enable row level security;
 alter table public.project_members enable row level security;
 alter table public.branches enable row level security;
@@ -633,6 +694,7 @@ alter table public.products enable row level security;
 alter table public.branch_products enable row level security;
 alter table public.sales enable row level security;
 alter table public.sale_items enable row level security;
+alter table public.operating_expenses enable row level security;
 
 drop policy if exists projects_select_member on public.projects;
 create policy projects_select_member on public.projects
@@ -695,6 +757,11 @@ create policy sale_items_select_member on public.sale_items
     )
   );
 
+drop policy if exists operating_expenses_select_manager on public.operating_expenses;
+create policy operating_expenses_select_manager on public.operating_expenses
+  for select to authenticated
+  using (public.is_project_member(project_id, array['owner', 'manager']::text[]));
+
 grant usage on schema public to authenticated;
 grant select, update on public.projects to authenticated;
 grant select on public.project_members to authenticated;
@@ -702,6 +769,7 @@ grant select, update on public.branches to authenticated;
 grant select, insert, update, delete on public.products to authenticated;
 grant select, insert, update, delete on public.branch_products to authenticated;
 grant select on public.sales, public.sale_items to authenticated;
+grant select on public.operating_expenses to authenticated;
 grant usage, select on sequence public.sale_items_id_seq to authenticated;
 
 revoke all on function public.is_project_member(text, text[]) from public, anon;
@@ -711,6 +779,7 @@ revoke all on function public.ensure_initial_workspace(text, text) from public, 
 revoke all on function public.update_workspace_settings(text, text, text, numeric, boolean, jsonb) from public, anon;
 revoke all on function public.save_branch_product(text, text, jsonb, boolean) from public, anon;
 revoke all on function public.complete_sale(text, text, jsonb) from public, anon;
+revoke all on function public.record_operating_expense(text, text, text, text, numeric, date) from public, anon;
 
 grant execute on function public.is_project_member(text, text[]) to authenticated;
 grant execute on function public.is_branch_member(text, text[]) to authenticated;
@@ -719,6 +788,7 @@ grant execute on function public.ensure_initial_workspace(text, text) to authent
 grant execute on function public.update_workspace_settings(text, text, text, numeric, boolean, jsonb) to authenticated;
 grant execute on function public.save_branch_product(text, text, jsonb, boolean) to authenticated;
 grant execute on function public.complete_sale(text, text, jsonb) to authenticated;
+grant execute on function public.record_operating_expense(text, text, text, text, numeric, date) to authenticated;
 
 alter table public.branch_products replica identity full;
 do $$
