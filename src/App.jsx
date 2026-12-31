@@ -1506,9 +1506,15 @@ function App() {
     <div className={`auth-screen theme-${theme}`} style={{ '--auth-bg': `url(${heroImage})` }}>
       <div className="auth-brand">
         <div className="auth-brand-mark">T<span /></div>
+        <div className="auth-eyebrow"><span />TAJIRI BUSINESS OS</div>
         <strong>One workspace.<br />Every sale.</strong>
         <span>REGISTER POS-01 • KSh • {vatRate}% VAT</span>
         <p>Move faster at checkout, stay in control of stock, and keep every transaction in sight.</p>
+        <div className="auth-benefits">
+          <span><b>•</b> Fast checkout</span>
+          <span><b>•</b> Live stock</span>
+          <span><b>•</b> Clear reports</span>
+        </div>
       </div>
       {locked ? <form className="auth-card pin-card" onSubmit={unlock}>
         <div className="auth-avatar">{session?.actor || 'JM'}</div><small>REGISTER LOCKED</small><h1>Enter your PIN</h1>
@@ -1525,7 +1531,7 @@ function App() {
         </>}
         <label>Email<span className="auth-input"><i>@</i><input name="email" type="email" placeholder="you@example.com" autoComplete="email" required /></span></label>
         <label>Password<span className="auth-input"><i>•</i><input name="password" type="password" placeholder={authMode === 'signup' ? 'At least 10 characters' : 'Enter password'} autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'} required /></span></label>
-        {authMode === 'signup' && <label>Manager PIN<input name="managerPin" inputMode="numeric" maxLength="6" placeholder="4–6 digits" required /></label>}
+        {authMode === 'signup' && <label>Manager PIN<span className="auth-input"><i>#</i><input name="managerPin" inputMode="numeric" maxLength="6" placeholder="4–6 digits" required /></span></label>}
         {authError && <p className="auth-error">{authError}</p>}<button className="auth-primary" type="submit">{authMode === 'signup' ? 'Create account' : 'Sign in'}</button>
         {authMessage && <p className="auth-message">{authMessage}</p>}
         <button className="auth-link" type="button" onClick={() => { setAuthError(''); setAuthMessage(''); setAuthMode(authMode === 'signup' ? 'login' : 'signup') }}>{authMode === 'signup' ? 'Already have an account? Sign in' : 'New owner? Create a business account'}</button>
