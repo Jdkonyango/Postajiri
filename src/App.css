@@ -7133,3 +7133,123 @@
     border-radius: 18px;
   }
 }
+
+@media (orientation: landscape) and (max-width: 900px) {
+  .mobile-bottom-nav {
+    display: none;
+  }
+
+  .register-active .register-screen {
+    height: 100dvh;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 44px 62px minmax(0, 1fr);
+  }
+
+  .register-active .register-header {
+    min-height: 0;
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+
+  .register-active .register-toolbar {
+    min-height: 0;
+    padding: 5px 10px;
+  }
+
+  .register-active .register-screen .sales-layout {
+    display: grid;
+    grid-column: 1;
+    grid-row: 3;
+    min-height: 0;
+    grid-template-columns: minmax(0, 1.08fr) minmax(280px, .92fr);
+    grid-template-rows: minmax(0, 1fr);
+    overflow: hidden;
+  }
+
+  .register-active .catalog-pane {
+    grid-column: 1;
+    grid-row: 1;
+    min-height: 0;
+    padding: 8px;
+  }
+
+  .register-active .product-grid {
+    grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
+    gap: 7px;
+  }
+
+  .register-active .product-card {
+    height: 96px;
+    padding: 8px;
+  }
+
+  .register-active .cart-pane {
+    grid-column: 2;
+    grid-row: 1;
+    min-height: 0;
+    border-top: 0;
+    border-left: 1px solid var(--line);
+  }
+
+  .register-active .cart-head {
+    flex-basis: 46px;
+    height: 46px;
+    padding: 6px 10px;
+  }
+
+  .register-active .customer-row {
+    flex-basis: 40px;
+    height: 40px;
+    min-height: 40px;
+    margin: 4px 10px;
+    padding: 4px 7px;
+  }
+
+  .register-active .customer-row > span {
+    width: 30px;
+    height: 30px;
+  }
+
+  .register-active .cart-items {
+    min-height: 0;
+  }
+
+  .register-active .cart-footer {
+    padding: 4px 10px calc(5px + env(safe-area-inset-bottom));
+  }
+
+  .register-active .cart-footer .discount {
+    display: none;
+  }
+
+  .register-active .cart-footer .totals {
+    gap: 2px;
+    margin-top: 2px;
+  }
+
+  .register-active .cart-footer .totals div {
+    font-size: 9px;
+    line-height: 12px;
+  }
+
+  .register-active .cart-footer .totals .grand {
+    padding-top: 3px;
+  }
+
+  .register-active .cart-footer .cart-tenders {
+    margin-top: 3px;
+  }
+
+  .register-active .cart-footer .cart-tenders button {
+    height: 30px;
+  }
+
+  .register-active .charge {
+    height: 40px;
+    margin-top: 4px;
+  }
+
+  .register-active .register-actions {
+    display: none;
+  }
+}
