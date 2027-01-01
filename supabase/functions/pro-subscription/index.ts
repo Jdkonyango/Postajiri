@@ -141,7 +141,14 @@ Deno.serve(async req => {
   const passkey = Deno.env.get('MPESA_PASSKEY')
   const shortcode = Deno.env.get('MPESA_SHORTCODE')
   const callbackUrl = Deno.env.get('MPESA_CALLBACK_URL')
+    || `${url}/functions/v1/pro-subscription`
   const environment = Deno.env.get('MPESA_ENVIRONMENT') === 'production' ? 'production' : 'sandbox'
+  const transactionType = Deno.env.get('MPESA_TRANSACTION_TYPE') === 'CustomerBuyGoodsOnline'
+    ? 'CustomerBuyGoodsOnline'
+    : 'CustomerPayBillOnline'
+  const partyB = Deno.env.get('MPESA_PARTY_B')?.trim() || shortcode
+  const accountReference = Deno.env.get('MPESA_ACCOUNT_REFERENCE')?.trim()
+    || projectId.slice(0, 12).replace(/[^A-Za-z0-9]/g, '') || 'TajiriPOS'
   if (!consumerKey || !consumerSecret || !passkey || !shortcode || !callbackUrl) {
     return response({
       message: 'M-Pesa Daraja is not configured. Ask the Tajiri administrator to add Supabase Edge Function secrets.',
@@ -180,13 +187,13 @@ Deno.serve(async req => {
       BusinessShortCode: shortcode,
       Password: password,
       Timestamp: timestampText,
-      TransactionType: 'CustomerPayBillOnline',
+      TransactionType: transactionType,
       Amount: 100,
       PartyA: phone,
-      PartyB: shortcode,
+      PartyB: partyB,
       PhoneNumber: phone,
       CallBackURL: callbackUrl,
-      AccountReference: projectId.slice(0, 12),
+      AccountReference: accountReference,
       TransactionDesc: 'Tajiri POS Pro monthly',
     }),
   })

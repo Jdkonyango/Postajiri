@@ -75,6 +75,20 @@ The KSh 100 monthly plan gates inventory, employee accounts, branches, M-Pesa ch
 
 The STK prompt is then initiated from **Settings → Tajiri Pro**. Daraja callbacks activate one month of Pro for the matched checkout. Manual payers send KSh 100 to `0116311775`; their M-Pesa receipt must be verified before the platform administrator activates their subscription. Never place Daraja secrets in `.env.local`, Vercel, the repository, or browser code.
 
+For short code `8691573`, set these Supabase Edge Function secrets without placing them in the repository:
+
+- `MPESA_CONSUMER_KEY`
+- `MPESA_CONSUMER_SECRET`
+- `MPESA_PASSKEY`
+- `MPESA_SHORTCODE=8691573`
+- `MPESA_CALLBACK_URL=https://qweoxyxjjhrldejlnswm.supabase.co/functions/v1/pro-subscription`
+- `MPESA_ENVIRONMENT=production`
+- `MPESA_TRANSACTION_TYPE=CustomerPayBillOnline` for a Paybill, or `CustomerBuyGoodsOnline` for Buy Goods
+- `MPESA_PARTY_B=8691573` for Paybill, or the actual linked till/store number for Buy Goods
+- `MPESA_ACCOUNT_REFERENCE=TajiriPOS`
+
+Safaricom requires the live passkey and credentials for the configured app to match the production short code. Sandbox passkeys and credentials must not be used with production STK Push.
+
 After the first successful online sign-in, the app caches that user's workspaces, branch catalog, and sales on that device. The register can save sales locally when offline and sync them when the connection returns. The server remains authoritative for stock and sale numbers; a sale rejected during sync stays visible under **Orders → Offline sales queue** for review and retry. Offline receipts are device-local and are not confirmed by the server until sync succeeds. Keep the device secure and reconnect regularly; offline mode does not support shared, cross-device data updates.
 
 Open **Help & About** in the POS navigation for checkout, inventory, security, and offline guidance. Use **Check for updates** there to refresh the app shell when a new version is available. The About panel credits business owner **Dan Onyango**.
