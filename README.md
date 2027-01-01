@@ -21,7 +21,11 @@ Without Supabase environment variables, the app uses the local PHP/SQLite API an
 
 Create a Supabase project, enable the Email provider, and add the app's local URL (`http://127.0.0.1:5173`) to the allowed redirect URLs. Copy `.env.example` to `.env.local` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`, then restart the app. Never put a Supabase service-role key in the browser app or commit `.env.local`.
 
+Business-owner signup requires a Kenyan phone number. Entering `07…` or `01…` is accepted and the app stores a normalized `254…` value in Supabase user metadata.
+
 Email/password accounts and browser sessions use Supabase Auth. When Supabase is configured, projects, branches, products, inventory, and sales use the Supabase database and its row-level security policies. Without Supabase configuration, the app falls back to local PHP/SQLite and browser-local demo accounts; that mode is for local testing only. Accounts previously stored only in browser storage are not imported; create a Supabase account to sign in.
+
+For a new Supabase project, open **SQL Editor**, run [`supabase/schema.sql`](./supabase/schema.sql), then enable Email authentication and configure the app's environment variables before signing up. The schema creates the tenant tables, RLS policies, and atomic `complete_sale` stock-deduction function. Do not rerun the full schema blindly against a database that already has POS tables; apply a reviewed migration for existing databases. SQLite records are not automatically imported.
 
 On a trusted device, an account with a saved register PIN can unlock its persisted Supabase session with that PIN on return. The first sign-in on each device still requires the account email and password, then asks the user to create a device-local PIN. A rejected PIN keeps the register locked and requires account-password verification. PINs are not a replacement for Supabase authentication and do not work as a global credential.
 
@@ -57,11 +61,25 @@ Caddy obtains and renews the HTTPS certificate automatically. Add the final HTTP
 
 The app is installable as a Progressive Web App when served from `localhost` or a secure HTTPS URL. On first open, use **Install app** when offered, or use the browser menu's **Install app** / **Add to Home Screen** option (Safari on iPhone/iPad: **Share → Add to Home Screen**).
 
-Onboarding asks ten register-basics questions before showing sign-in or the POS. A score of 80% unlocks the app on that browser; **Help & About → Reset onboarding quiz** restarts it for testing. The completion flag is stored in browser `localStorage` and can be cleared by the user, so this onboarding gate is not an authentication or security control.
+Onboarding asks exactly two register-basics questions before showing sign-in or the POS. Both answers must be correct; any wrong answer immediately restarts the quiz. **Help & About → Reset onboarding quiz** restarts it for testing. The completion flag is stored in browser `localStorage` and can be cleared by the user, so this onboarding gate is not an authentication or security control.
+
+## Platform administrator data access
+
+The app supports a read-only Supabase platform administrator. Apply [`supabase/migrations/20261231_platform_admin_read_only.sql`](./supabase/migrations/20261231_platform_admin_read_only.sql), then insert the platform administrator's authenticated Supabase Auth user ID into `public.platform_admins`. The grant must be read-only: it changes tenant-wide SELECT policies only and does not grant write policies or RPC expense/sale permissions. Keep the UI sign-up disclosure enabled so businesses are informed that the Tajiri platform administrator may review their data for support and operations.
+
+## Tajiri Pro and M-Pesa
+
+The KSh 100 monthly plan gates inventory, employee accounts, branches, M-Pesa checkout, and customer credit. Apply [`supabase/migrations/20270101_pro_subscriptions.sql`](./supabase/migrations/20270101_pro_subscriptions.sql). Deploy [`supabase/functions/pro-subscription/index.ts`](./supabase/functions/pro-subscription/index.ts) and set these Supabase Edge Function secrets: `MPESA_CONSUMER_KEY`, `MPESA_CONSUMER_SECRET`, `MPESA_PASSKEY`, `MPESA_SHORTCODE`, `MPESA_CALLBACK_URL`, and `MPESA_ENVIRONMENT` (`sandbox` or `production`).
+
+The STK prompt is then initiated from **Settings → Tajiri Pro**. Daraja callbacks activate one month of Pro for the matched checkout. Manual payers send KSh 100 to `0116311775`; their M-Pesa receipt must be verified before the platform administrator activates their subscription. Never place Daraja secrets in `.env.local`, Vercel, the repository, or browser code.
 
 After the first successful online sign-in, the app caches that user's workspaces, branch catalog, and sales on that device. The register can save sales locally when offline and sync them when the connection returns. The server remains authoritative for stock and sale numbers; a sale rejected during sync stays visible under **Orders → Offline sales queue** for review and retry. Offline receipts are device-local and are not confirmed by the server until sync succeeds. Keep the device secure and reconnect regularly; offline mode does not support shared, cross-device data updates.
 
 Open **Help & About** in the POS navigation for checkout, inventory, security, and offline guidance. Use **Check for updates** there to refresh the app shell when a new version is available. The About panel credits business owner **Dan Onyango**.
+
+## Windows desktop installer
+
+The Electron desktop app opens the hosted Tajiri POS site in a standalone window. It needs an internet connection and uses the same Supabase backend and account as the website. Install dependencies, then run `npm.cmd run desktop:dev` to test it or `npm.cmd run desktop:build` to create the Windows NSIS installer in `release/`. The wrapper disables Node integration, enables context isolation and sandboxing, and only allows app navigation to the trusted Vercel origin. External HTTPS links open in the system browser. The installer is unsigned unless you provide a Windows code-signing certificate; Windows SmartScreen may show a warning.
 
 ## Google Play Store
 
@@ -83,10 +101,10 @@ Choose a selling mode while creating an owner account, project, or branch. Manag
 - **Custom Cart** supports ad-hoc items with a name, price, and tax rate. Items can optionally be saved to the shared catalog; custom sale lines do not deduct inventory.
 - **Service & Bookings** is a profile selector only. Booking calendars and service scheduling are not implemented.
 
-Modes and POS preferences are stored per branch. Tax rates and inclusive-pricing configuration are stored for the project, while settings APIs currently rely on project/branch request headers.
+Modes and POS preferences are stored per branch. Tax rates and inclusive-pricing configuration are stored for the project. Supabase settings and sale writes use database RPCs; the local PHP fallback uses project/branch request headers.
 
 ## Production limitations
 
-This is a local POS prototype, not production-secure multi-tenant software. Supabase Auth handles email/password sign-in, but PIN approvals and lockouts remain browser-local, and the SQLite API does not yet validate Supabase access tokens or enforce staff membership/roles. Project and branch headers select data scope but are not an authorization boundary. Do not expose the API publicly or use it for real financial or compliance records until server-side token validation, authorization, audit controls, backups, and compliance integrations are implemented.
+The Supabase deployment uses Auth, tenant membership checks, RLS, and server-side RPC validation for POS data. PIN approvals and lockouts remain device-local, and offline sales are not confirmed until the server accepts them. The legacy PHP/SQLite fallback does not validate Supabase access tokens or enforce staff roles; do not expose that API publicly or use it for real financial or compliance records.
 
 M-Pesa/card providers, KRA eTIMS, printer/drawer/scale bridges, inventory transfers, and Z-reports are not integrated. Offline sales use browser storage and server-side validation on sync; they do not reserve inventory while disconnected.

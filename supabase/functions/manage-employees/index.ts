@@ -122,6 +122,17 @@ Deno.serve(async req => {
   if (membershipError) return response({ message: membershipError.message }, 500)
   if (membership?.role !== 'owner') return response({ message: 'Only the project owner can manage employee accounts' }, 403)
 
+  const { data: subscription, error: subscriptionError } = await adminClient
+    .from('project_subscriptions')
+    .select('plan,status,expires_at')
+    .eq('project_id', projectId)
+    .maybeSingle()
+  if (subscriptionError) return response({ message: subscriptionError.message }, 500)
+  const subscriptionActive = subscription?.plan === 'pro'
+    && subscription.status === 'active'
+    && (!subscription.expires_at || new Date(subscription.expires_at).getTime() > Date.now())
+  if (!subscriptionActive) return response({ message: 'Employee management requires Tajiri Pro', code: 'PRO_REQUIRED' }, 402)
+
   try {
     if (action === 'list') {
       const { data: memberships, error } = await adminClient

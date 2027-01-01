@@ -11,6 +11,19 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Tajiri POS" />
     <title>Tajiri POS</title>
+    <script>
+      (() => {
+        try {
+          const preference = localStorage.getItem('tajiri_theme_pref') || 'system'
+          const resolved = preference === 'system'
+            ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+            : preference
+          document.documentElement.setAttribute('data-theme', resolved)
+        } catch {
+          document.documentElement.setAttribute('data-theme', 'light')
+        }
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>

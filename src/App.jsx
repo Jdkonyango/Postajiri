@@ -21,6 +21,9 @@ import {
   listSales,
   listSalesForPeriod,
   listWorkspaces,
+  getPlatformAdminStatus,
+  getProjectSubscription,
+  startProSubscription,
   removeInventorySubscription,
   saveBranchProduct,
   subscribeToBranchInventory,
@@ -99,6 +102,37 @@ const normalizePosSettings = value => {
 }
 const money = n => `KSh ${Number(n || 0).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const isInstalledPwa = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true
+const getWelcomeGreeting = () => {
+  const hour = Number(new Intl.DateTimeFormat('en-KE', {
+    timeZone: 'Africa/Nairobi',
+    hour: 'numeric',
+    hourCycle: 'h23',
+  }).format(new Date()))
+  if (hour < 12) return 'Habari ya asubuhi'
+  if (hour < 18) return 'Habari ya mchana'
+  return 'Habari ya jioni'
+}
+
+const resetDeviceForNewInstall = async () => {
+  try {
+    if (isSupabaseConfigured()) {
+      await getSupabaseClient().auth.signOut()
+    }
+  } catch (error) {
+    console.error('Could not clear the previous sign-in:', error)
+  }
+
+  Array.from({ length: localStorage.length })
+    .map((_, index) => localStorage.key(index))
+    .filter(key => key && (
+      key.startsWith('tajiri-')
+      || key.startsWith('tajiri_')
+      || key === 'quizPassed'
+    ))
+    .forEach(key => localStorage.removeItem(key))
+  sessionStorage.clear()
+  localStorage.setItem('tajiri-clean-install-id', globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`)
+}
 const nairobiDateKey = value => {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Africa/Nairobi',
@@ -117,6 +151,22 @@ const sha256 = async value => {
   return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('')
 }
 
+const normalizeKenyanPhone = value => {
+  const digits = String(value || '').replace(/\D/g, '')
+  if (/^0[17]\d{8}$/.test(digits)) return `254${digits.slice(1)}`
+  if (/^254[17]\d{8}$/.test(digits)) return digits
+  return ''
+}
+
+const RegisterRedirectNotice = ({ registerLabel, message, timedOut, onRetry }) => (
+  <div className="register-redirect" role="status" aria-live="polite">
+    <span className={`register-redirect-spinner${timedOut ? ' timed-out' : ''}`} aria-hidden="true" />
+    <p>{timedOut ? 'Still connecting to Tajiri POS — your local register is almost ready.' : message}</p>
+    <small>{registerLabel}</small>
+    {timedOut && <button type="button" className="register-redirect-retry" onClick={onRetry}>Retry</button>}
+  </div>
+)
+
 const randomId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`
 const readStoredValue = (storage, key, fallback) => {
   try {
@@ -132,8 +182,8 @@ const readUserProfiles = () => {
   if (Array.isArray(saved)) return saved
   const legacy = readStoredValue(localStorage, 'tajiri-users', [])
   if (!Array.isArray(legacy)) return []
-  const profiles = legacy.map(({ id, name, initials, role, active, pin_hash, password_hash, email }) => ({
-    id, name, initials, role, active, pin_hash, password_hash, email,
+  const profiles = legacy.map(({ id, name, initials, role, active, pin_hash, password_hash, email, phone }) => ({
+    id, name, initials, role, active, pin_hash, password_hash, email, phone,
   }))
   localStorage.setItem('tajiri-user-profiles', JSON.stringify(profiles))
   localStorage.removeItem('tajiri-users')
@@ -152,6 +202,7 @@ const appSessionFromUser = (user, deviceId = 'POS-01') => {
     name,
     email: user.email || '',
     role: appMetadata.role || metadata.role || 'cashier',
+    phone: metadata.phone || appMetadata.phone || '',
     project_id: appMetadata.project_id || '',
     branch_id: appMetadata.branch_id || '',
     must_change_password: appMetadata.must_change_password === true,
@@ -166,6 +217,15 @@ const appSessionFromUser = (user, deviceId = 'POS-01') => {
 function App() {
   const [view, setView] = useState('sales')
   const [workspaces, setWorkspaces] = useState([])
+  const [projectSubscription, setProjectSubscription] = useState({
+    plan: 'free',
+    status: 'inactive',
+    monthly_price: 100,
+    expires_at: null,
+  })
+  const [subscriptionPhone, setSubscriptionPhone] = useState('')
+  const [subscriptionLoading, setSubscriptionLoading] = useState(false)
+  const [subscriptionMessage, setSubscriptionMessage] = useState('')
   const [catalogProducts, setCatalogProducts] = useState([])
   const [catalogLoading, setCatalogLoading] = useState(false)
   const [activeWorkspace, setActiveWorkspace] = useState(() => {
@@ -227,6 +287,15 @@ function App() {
   const [aiQuestion, setAiQuestion] = useState('')
   const [aiResponse, setAiResponse] = useState('')
   const [dark, setDark] = useState(() => localStorage.getItem('tajiri-dark') === 'true')
+  const [themePreference, setThemePreference] = useState(() => {
+    const preference = localStorage.getItem('tajiri_theme_pref')
+    return preference === 'light' || preference === 'dark' || preference === 'system' ? preference : 'system'
+  })
+  const [redirectNotice, setRedirectNotice] = useState(null)
+  const [redirectTimedOut, setRedirectTimedOut] = useState(false)
+  const [showLoginPassword, setShowLoginPassword] = useState(false)
+  const [showFallbackPassword, setShowFallbackPassword] = useState(false)
+  const [showTemporaryPassword, setShowTemporaryPassword] = useState(false)
   const [theme, setTheme] = useState(() => localStorage.getItem('tajiri-theme') || 'slate')
   const [businessName, setBusinessName] = useState(() => (readStoredValue(localStorage, 'tajiri-store', {}) || {}).name || 'Tajiri Minimart')
   const [posSettingsByBranch, setPosSettingsByBranch] = useState(() => {
@@ -270,7 +339,6 @@ function App() {
   const [quizLoadAttempt, setQuizLoadAttempt] = useState(0)
   const [quizIndex, setQuizIndex] = useState(0)
   const [quizScore, setQuizScore] = useState(0)
-  const [quizResult, setQuizResult] = useState(null)
   const [locked, setLocked] = useState(false)
   const [pin, setPin] = useState('')
   const [pinFallbackToPassword, setPinFallbackToPassword] = useState(false)
@@ -308,6 +376,20 @@ function App() {
     localStorage.setItem('tajiri-audit', JSON.stringify([entry, ...queue].slice(0, 500)))
   }
 
+  const syncPlatformAdminRole = async user => {
+    if (!isSupabaseConfigured() || !user?.id) return
+    try {
+      const isPlatformAdmin = await getPlatformAdminStatus()
+      if (isPlatformAdmin) {
+        setSession(current => current?.user_id === user.id
+          ? { ...current, role: 'platform_admin' }
+          : current)
+      }
+    } catch (error) {
+      console.error('Could not verify platform administrator access:', error)
+    }
+  }
+
   useEffect(() => {
     let active = true
     let subscription
@@ -322,7 +404,12 @@ function App() {
         const supabase = getSupabaseClient()
         const authState = supabase.auth.onAuthStateChange((_event, nextSession) => {
           if (!active) return
-          setSession(nextSession?.user ? appSessionFromUser(nextSession.user, deviceId) : null)
+          if (nextSession?.user) {
+            setSession(appSessionFromUser(nextSession.user, deviceId))
+            syncPlatformAdminRole(nextSession.user)
+          } else {
+            setSession(null)
+          }
           if (!nextSession?.user) {
             setLocked(false)
             setPin('')
@@ -336,6 +423,7 @@ function App() {
           const user = data.session?.user
           setSession(user ? appSessionFromUser(user, deviceId) : null)
           if (user) {
+            syncPlatformAdminRole(user)
             const profiles = readUserProfiles()
             const hasDevicePin = profiles.some(profile =>
               profile.active !== false
@@ -367,6 +455,23 @@ function App() {
 
   const notify = message => { setToast(message); setTimeout(() => setToast(''), 2200) }
 
+  const beginRegisterRedirect = (message, retryAction) => {
+    setRedirectTimedOut(false)
+    setRedirectNotice({ message, retryAction })
+  }
+
+  const retryRegisterRedirect = () => {
+    if (!redirectNotice?.retryAction) return
+    setRedirectTimedOut(false)
+    redirectNotice.retryAction()
+  }
+
+  useEffect(() => {
+    if (!redirectNotice) return undefined
+    const timeout = window.setTimeout(() => setRedirectTimedOut(true), 1500)
+    return () => window.clearTimeout(timeout)
+  }, [redirectNotice])
+
   useEffect(() => {
     if (quizPassed || quizQuestions.length) return undefined
     let active = true
@@ -377,7 +482,7 @@ function App() {
       })
       .then(questions => {
         const valid = Array.isArray(questions)
-          && questions.length >= 10
+          && questions.length === 2
           && questions.every(question => (
             typeof question?.q === 'string'
             && question.q.trim()
@@ -387,7 +492,7 @@ function App() {
             && typeof question.answer === 'string'
             && question.options.includes(question.answer)
           ))
-        if (!valid) throw new Error('The onboarding question file is invalid. Check questions.json and try again.')
+        if (!valid || questions.length !== 2) throw new Error('The onboarding quiz must contain exactly two valid questions.')
         if (active) setQuizQuestions(questions)
       })
       .catch(error => {
@@ -406,19 +511,18 @@ function App() {
       setQuizIndex(quizIndex + 1)
       return
     }
-    const percent = Math.round((nextScore / quizQuestions.length) * 100)
-    if (percent >= 80) {
+    if (nextScore === quizQuestions.length) {
       localStorage.setItem('quizPassed', 'true')
       setQuizPassed(true)
     } else {
-      setQuizResult({ score: nextScore, percent })
+      setQuizIndex(0)
+      setQuizScore(0)
     }
   }
 
   const retryQuiz = () => {
     setQuizIndex(0)
     setQuizScore(0)
-    setQuizResult(null)
   }
 
   const resetQuiz = () => {
@@ -586,6 +690,7 @@ function App() {
       next.name = user.name || user.business_name || next.name
       next.actor = user.initials || next.actor
       next.email = user.email || next.email
+      next.phone = normalizeKenyanPhone(user.phone) || ''
       next.business_name = user.business_name || user.name || 'Tajiri POS'
       next.selling_mode = user.selling_mode || next.selling_mode
       localStorage.setItem('tajiri-local-session', JSON.stringify(next))
@@ -594,6 +699,7 @@ function App() {
     queue.unshift({ event_id: randomId(), timestamp: new Date().toISOString(), event: locked ? (pinFallbackToPassword ? 'auth.password_reauth' : 'auth.pin_unlock') : 'auth.login', actor: next.actor, role: next.role, register: 'POS-01', status: 'success' })
     localStorage.setItem('tajiri-audit', JSON.stringify(queue.slice(0, 500)))
     setSession(next);
+    if (isSupabaseConfigured()) syncPlatformAdminRole(user)
     setLocked(false); setPin(''); setPinFallbackToPassword(false); setAuthError(''); setAuthMessage('')
     setFailedAttempts(0); setLockoutUntil(0)
     localStorage.setItem('tajiri-failed-attempts', '0')
@@ -720,10 +826,19 @@ function App() {
     setPasswordFallbackLockoutUntil(0)
     localStorage.setItem('tajiri-password-fallback-attempts', '0')
     localStorage.setItem('tajiri-password-fallback-lockout', '0')
-    setLocked(false)
-    setPinFallbackToPassword(false)
-    setPin('')
-    setAuthError('')
+    beginRegisterRedirect('Please wait as we direct you to POS-01…', () => {
+      setLocked(false)
+      setRedirectNotice(null)
+    })
+    window.setTimeout(() => {
+      setLocked(false)
+      setPinFallbackToPassword(false)
+      setPin('')
+      setAuthError('')
+      setRedirectNotice(null)
+      setRedirectTimedOut(false)
+      window.setTimeout(() => document.querySelector('#pos-search')?.focus(), 50)
+    }, 900)
     logEvent('auth.password_reauth', { status: 'success' })
   }
 
@@ -756,8 +871,10 @@ function App() {
     const data = new FormData(event.currentTarget)
     const name = String(data.get('business')).trim()
     const email = String(data.get('email')).trim().toLowerCase()
+    const phone = normalizeKenyanPhone(data.get('phone'))
     const password = String(data.get('password'))
     const pinCode = String(data.get('managerPin'))
+    if (!phone) { setAuthError('Enter a valid Kenyan phone number starting with 07 or 01'); return }
     if (password.length < 10 || !/[a-z]/i.test(password) || !/\d/.test(password)) { setAuthError('Use at least 10 characters with a letter and a number'); return }
     if (!/^\d{4,6}$/.test(pinCode)) { setAuthError('Manager PIN must be 4–6 digits'); return }
     const pinHash = await sha256(pinCode)
@@ -769,7 +886,7 @@ function App() {
     setAuthMessage('')
     if (!isSupabaseConfigured()) {
       const passwordHash = await sha256(password)
-      const user = { id: randomId(), email, name, initials: name.split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase(), role: 'owner', active: true, pin_hash: pinHash, password_hash: passwordHash, selling_mode: signupMode }
+      const user = { id: randomId(), email, phone, name, initials: name.split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase(), role: 'owner', active: true, pin_hash: pinHash, password_hash: passwordHash, selling_mode: signupMode }
       const nextUsers = [...users.filter(existing => existing.email?.toLowerCase() !== email), user]
       localStorage.setItem('tajiri-user-profiles', JSON.stringify(nextUsers))
       setUsers(nextUsers)
@@ -786,7 +903,7 @@ function App() {
         email,
         password,
         options: {
-          data: { full_name: name, initials, role: 'owner', business_name: name, selling_mode: signupMode },
+          data: { full_name: name, initials, role: 'owner', business_name: name, selling_mode: signupMode, phone },
           emailRedirectTo: new URL(import.meta.env.BASE_URL, window.location.origin).toString(),
         },
       })
@@ -796,7 +913,7 @@ function App() {
       authData = data
 
       const ownerProfile = {
-        id: data.user.id, name, initials, role: 'owner', active: true, email, pin_hash: pinHash,
+        id: data.user.id, name, initials, role: 'owner', active: true, email, phone, pin_hash: pinHash,
       }
       const nextUsers = [...users.filter(user => user.id !== ownerProfile.id), ownerProfile]
       localStorage.setItem('tajiri-user-profiles', JSON.stringify(nextUsers))
@@ -837,7 +954,21 @@ function App() {
       setPinFallbackToPassword(true)
       return
     }
-    setLocked(false); setPin(''); setPinFallbackToPassword(false); setAuthError('')
+    beginRegisterRedirect('Please wait as we direct you to POS-01…', () => {
+      setLocked(false)
+      setRedirectNotice(null)
+      setRedirectTimedOut(false)
+      window.setTimeout(() => document.querySelector('#pos-search')?.focus(), 50)
+    })
+    window.setTimeout(() => {
+      setLocked(false)
+      setPin('')
+      setPinFallbackToPassword(false)
+      setAuthError('')
+      setRedirectNotice(null)
+      setRedirectTimedOut(false)
+      window.setTimeout(() => document.querySelector('#pos-search')?.focus(), 50)
+    }, 900)
   }
 
   const updatePinFromKeypad = key => {
@@ -961,7 +1092,13 @@ function App() {
 
   const activeProject = workspaces.find(project => project.id === activeWorkspace.projectId)
   const activeBranch = activeProject?.branches.find(branch => branch.id === activeWorkspace.branchId)
-  const canManageEmployees = ['owner', 'admin'].includes(String(session?.role || '').toLowerCase())
+  const isPlatformAdmin = String(session?.role || '').toLowerCase() === 'platform_admin'
+  const isPro = isPlatformAdmin || (
+    projectSubscription?.plan === 'pro'
+    && projectSubscription?.status === 'active'
+    && (!projectSubscription?.expires_at || new Date(projectSubscription.expires_at).getTime() > currentTime.getTime())
+  )
+  const canManageEmployees = isPro && ['owner', 'admin'].includes(String(session?.role || '').toLowerCase())
   const canManageFinance = ['owner', 'manager', 'admin'].includes(String(session?.role || '').toLowerCase())
   const vatRate = Number(activeBranch?.settings?.vatRate ?? activeProject?.vat_rate ?? 16)
   const activeBusinessName = activeProject?.name || businessName
@@ -977,7 +1114,9 @@ function App() {
     return sum + lineTaxable * (rate / (posSettings.taxInclusive ? 100 + rate : 100))
   }, 0)
   const total = posSettings.taxInclusive ? taxable : taxable + tax
-  const paymentMethods = posSettings.enabledTenders.filter(method => tenderTypes.includes(method))
+  const paymentMethods = posSettings.enabledTenders
+    .filter(method => tenderTypes.includes(method))
+    .filter(method => isPro || (method !== 'M-Pesa' && method !== 'Split'))
   const employeeUserId = session?.user_id
   const employeesLoading = workspaceReady && isSupabaseConfigured() && employeesLoadedProject !== activeWorkspace.projectId
 
@@ -1013,6 +1152,9 @@ function App() {
       localStorage.setItem('tajiri-install-choice', 'installed')
       setDeferredInstallPrompt(null)
       setShowInstallPrompt(false)
+      resetDeviceForNewInstall().finally(() => {
+        window.location.reload()
+      })
     }
     window.addEventListener('beforeinstallprompt', beforeInstall)
     window.addEventListener('appinstalled', installed)
@@ -1025,6 +1167,21 @@ function App() {
   useEffect(() => {
     localStorage.setItem('tajiri-dark', String(dark))
   }, [dark])
+
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const applyPreference = () => {
+      const resolved = themePreference === 'system'
+        ? (media.matches ? 'dark' : 'light')
+        : themePreference
+      document.documentElement.setAttribute('data-theme', resolved)
+      localStorage.setItem('tajiri_theme_pref', themePreference)
+      setDark(resolved === 'dark')
+    }
+    applyPreference()
+    media.addEventListener?.('change', applyPreference)
+    return () => media.removeEventListener?.('change', applyPreference)
+  }, [themePreference])
 
   useEffect(() => {
     localStorage.setItem('tajiri-pos-settings-by-branch', JSON.stringify(posSettingsByBranch))
@@ -1124,6 +1281,54 @@ function App() {
   }, [authReady, session])
 
   useEffect(() => {
+    if (!workspaceReady || !activeWorkspace.projectId || !isSupabaseConfigured()) return
+    let active = true
+    getProjectSubscription(activeWorkspace.projectId)
+      .then(subscription => {
+        if (active && subscription) setProjectSubscription(subscription)
+      })
+      .catch(error => {
+        console.error('Could not load subscription:', error)
+      })
+    return () => { active = false }
+  }, [workspaceReady, activeWorkspace.projectId])
+
+  const payForPro = async event => {
+    event.preventDefault()
+    setSubscriptionLoading(true)
+    setSubscriptionMessage('')
+    try {
+      const phone = normalizeKenyanPhone(subscriptionPhone)
+      if (!phone) throw new Error('Enter a valid Kenyan phone number starting with 07 or 01')
+      const result = await startProSubscription(activeWorkspace.projectId, phone)
+      setSubscriptionMessage(result.customerMessage || 'Check your phone and enter your M-Pesa PIN.')
+      setProjectSubscription(current => ({
+        ...current,
+        plan: 'pro',
+        status: 'pending',
+      }))
+      let attempts = 0
+      const refreshSubscription = window.setInterval(async () => {
+        attempts += 1
+        try {
+          const latest = await getProjectSubscription(activeWorkspace.projectId)
+          if (latest) setProjectSubscription(latest)
+          if (latest?.status === 'active' || attempts >= 18) {
+            window.clearInterval(refreshSubscription)
+            if (latest?.status === 'active') setSubscriptionMessage('M-Pesa payment received. Tajiri Pro is now active.')
+          }
+        } catch (error) {
+          console.error('Could not refresh subscription status:', error)
+        }
+      }, 10_000)
+    } catch (error) {
+      setSubscriptionMessage(error instanceof Error ? error.message : 'Could not start M-Pesa payment')
+    } finally {
+      setSubscriptionLoading(false)
+    }
+  }
+
+  useEffect(() => {
     let active = true
     if (!authReady || !employeeUserId || !workspaceReady || !isSupabaseConfigured()) return () => { active = false }
     const projectId = activeWorkspace.projectId
@@ -1144,10 +1349,11 @@ function App() {
   }, [authReady, employeeUserId, workspaceReady, activeWorkspace.projectId])
 
   const switchWorkspace = (projectId, branchId) => {
-    if (!['owner', 'manager', 'admin'].includes(String(session.role).toLowerCase())) {
+    if (!isPlatformAdmin && !['owner', 'manager', 'admin'].includes(String(session.role).toLowerCase())) {
       return notify('Ask a manager to switch project or branch')
     }
     if (cart.length) return notify('Hold or clear the current sale before switching branches')
+    beginRegisterRedirect('Please wait as we direct you to your workspace…', () => switchWorkspace(projectId, branchId))
     const selected = { projectId, branchId }
     setEmployees([])
     setEmployeesLoadedProject('')
@@ -1164,10 +1370,20 @@ function App() {
     setPaymentOpen(false)
     setModal(null)
     logEvent('workspace.switched', { project_id: projectId, branch_id: branchId, status: 'success' })
+    window.setTimeout(() => {
+      setRedirectNotice(null)
+      setRedirectTimedOut(false)
+      window.setTimeout(() => document.querySelector('#pos-search')?.focus(), 50)
+    }, 700)
   }
 
   const saveWorkspace = async event => {
     event.preventDefault()
+    if (!isPro) {
+      setWorkspaceError('Projects and branches require Tajiri Pro')
+      setSettingsTab('subscription')
+      return
+    }
     if (!['owner', 'manager', 'admin'].includes(String(session.role).toLowerCase())) {
       setWorkspaceError('Manager access is required to add a project or branch')
       return
@@ -1538,7 +1754,7 @@ function App() {
 
   const linkCatalogProduct = async product => {
     try {
-      await saveBranchProduct(activeWorkspace.projectId, activeWorkspace.branchId, { ...product, stock: 0 }, false)
+      await saveBranchProduct(activeWorkspace.projectId, activeWorkspace.branchId, { ...product, stock: 0 }, true)
       setProducts(current => [...current, { ...product, stock: 0, linked: true }])
       setCatalogProducts(current => current.map(item => item.id === product.id ? { ...item, linked: true, stock: 0 } : item))
       notify(`${product.name} added to ${activeBranch?.name || 'this branch'} with zero opening stock`)
@@ -1672,6 +1888,13 @@ function App() {
   const completeSale = async () => {
     if (!cart.length) return
     if (savingSale) return
+    if ((payment === 'M-Pesa' || payment === 'Split') && !isPro) {
+      notify('M-Pesa checkout is a Tajiri Pro feature')
+      setPaymentOpen(false)
+      setSettingsTab('subscription')
+      setModal({ type: 'settings' })
+      return
+    }
     if (payment === 'M-Pesa' && !/^254[17]\d{8}$/.test(mpesaPhone.replace(/\s/g,''))) {
       notify('Enter a valid Kenyan mobile number, e.g. 254712345678')
       return
@@ -1693,6 +1916,7 @@ function App() {
         return
       }
     }
+    if (payment === 'M-Pesa') beginRegisterRedirect('Completing sale and preparing your receipt…', completeSale)
 
     const sale = {
       id: randomId(),
@@ -1799,6 +2023,11 @@ function App() {
       notify(error instanceof Error ? error.message : 'Sale failed; your cart is unchanged')
     } finally {
       setSavingSale(false)
+      if (payment === 'M-Pesa') {
+        setRedirectNotice(null)
+        setRedirectTimedOut(false)
+        window.setTimeout(() => document.querySelector('#pos-search')?.focus(), 50)
+      }
     }
   }
 
@@ -1848,6 +2077,12 @@ function App() {
 
   const saveEmployee = async event => {
     event.preventDefault()
+    if (!isPro) {
+      setEmployeesError('Employee management requires Tajiri Pro')
+      setSettingsTab('subscription')
+      setModal({ type: 'settings' })
+      return
+    }
     const data = new FormData(event.currentTarget)
     const employee = {
       name: String(data.get('name') || '').trim(),
@@ -2332,7 +2567,7 @@ function App() {
 
   const renderBranches = () => {
     const projectRevenue = projectSales.reduce((sum, sale) => sum + Number(sale.total || 0), 0)
-    const canManage = ['owner', 'manager', 'admin'].includes(String(session.role).toLowerCase())
+    const canManage = isPro && ['owner', 'manager', 'admin'].includes(String(session.role).toLowerCase())
     return <section className="page-view">
       <div className="page-head"><div><small>PROJECTS & LOCATIONS</small><h1>Projects and branches</h1><p>Sales, held tickets, catalog availability, and inventory are scoped to the selected branch.</p></div>{canManage && <div className="workspace-actions"><button className="primary" onClick={() => { setWorkspaceFormType('project'); setWorkspaceError(''); setModal({ type: 'workspace' }) }}>＋ New project</button><button className="primary" onClick={() => { setWorkspaceFormType('branch'); setWorkspaceError(''); setModal({ type: 'workspace' }) }}>＋ Add branch</button></div>}</div>
       {canManage && <div className="metric-grid workspace-metrics"><Metric label="Project sales" value={money(projectRevenue)} change={projectSalesLoading ? 'Loading all branches…' : `${projectSales.length} recorded transactions`} /><Metric label="Projects" value={String(workspaces.length)} change="Shared catalog workspace" /><Metric label="Branches" value={String(workspaces.reduce((sum, project) => sum + project.branches.length, 0))} change="Stock and ticket scope" /><Metric label="Active register" value={activeBranch?.station_code || 'POS-01'} change={`${activeProject?.name || businessName} · ${activeBranch?.name || 'Main branch'}`} /></div>}
@@ -2358,6 +2593,8 @@ function App() {
   const renderView = () => {
     if (view === 'sales') return renderSales()
     if (view === 'dashboard') return renderDashboard()
+    if (view === 'inventory' && !isPro) return <section className="page-view pro-feature-page"><div className="pro-feature-card"><small>TAJIRI PRO</small><h1>Inventory is a Pro feature</h1><p>Upgrade for stock controls, low-stock alerts, branch stock, and inventory valuation.</p><strong>KSh 100 / month</strong><button className="primary" onClick={() => { setSettingsTab('subscription'); setModal({ type: 'settings' }) }}>View Pro plan</button></div></section>
+    if (view === 'branches' && !isPro) return <section className="page-view pro-feature-page"><div className="pro-feature-card"><small>TAJIRI PRO</small><h1>Branches require Pro</h1><p>Add multiple locations and manage branch stock with one KSh 100 monthly plan.</p><strong>KSh 100 / month</strong><button className="primary" onClick={() => { setSettingsTab('subscription'); setModal({ type: 'settings' }) }}>View Pro plan</button></div></section>
     if (view === 'products') return renderTableView('Products','Manage catalog, pricing and stock',[])
     if (view === 'inventory') return renderInventory()
     if (view === 'finance') return renderFinance()
@@ -2393,13 +2630,15 @@ function App() {
           <div><small>TAJIRI POS · QUICK START</small><h1 id="onboarding-title">Welcome to Tajiri POS</h1></div>
           {!isInstalledPwa() && <button className="onboarding-install" type="button" onClick={installApp}>{deferredInstallPrompt ? 'Install app' : 'Install help'}</button>}
         </header>
-        <p className="onboarding-intro">Answer this short register basics quiz to continue. You need 80% to pass.</p>
+        <p className="onboarding-intro"><strong>{getWelcomeGreeting()}!</strong> Answer both register basics questions correctly. A wrong answer restarts the quiz.</p>
         {installInstructionsOpen && <p className="onboarding-install-help">{installInstructions}</p>}
         {quizLoading ? <p className="onboarding-status" role="status">Loading onboarding questions…</p>
           : quizError ? <div className="onboarding-feedback" role="alert"><p>{quizError}</p><button className="onboarding-primary" type="button" onClick={() => { setQuizLoading(true); setQuizError(''); setQuizLoadAttempt(attempt => attempt + 1) }}>Retry loading questions</button></div>
-            : quizResult ? <div className="onboarding-feedback" role="status"><h2>Not quite yet</h2><p>You scored {quizResult.score} of {quizQuestions.length} ({quizResult.percent}%). You need 80% to unlock the register.</p><button className="onboarding-primary" type="button" onClick={retryQuiz}>Try again</button></div>
-              : currentQuestion && <div className="onboarding-question">
+            : currentQuestion && <div className="onboarding-question">
                 <p className="onboarding-progress">Question {quizIndex + 1} of {quizQuestions.length}</p>
+                <div className="onboarding-progress-track" aria-label={`Quiz progress: ${quizIndex + 1} of ${quizQuestions.length}`}>
+                  <span style={{ width: `${((quizIndex + 1) / quizQuestions.length) * 100}%` }} />
+                </div>
                 <h2>{currentQuestion.q}</h2>
                 <div className="onboarding-options">{currentQuestion.options.map(option => <button className="onboarding-option" key={option} type="button" onClick={() => answerQuizQuestion(option)}>{option}</button>)}</div>
               </div>}
@@ -2416,7 +2655,7 @@ function App() {
         <small>TEMPORARY PASSWORD</small>
         <h1>Choose a new password</h1>
         <p>Your administrator created a temporary password. Change it before using the register.</p>
-        <label>New password<input name="newPassword" type="password" autoComplete="new-password" minLength="10" pattern="(?=.*[A-Za-z])(?=.*[0-9]).{10,}" placeholder="At least 10 characters" required /></label>
+        <label>New password<span className="auth-input password-input"><i>•</i><input name="newPassword" type={showTemporaryPassword ? 'text' : 'password'} autoComplete="new-password" minLength="10" pattern="(?=.*[A-Za-z])(?=.*[0-9]).{10,}" placeholder="At least 10 characters" required /><button type="button" className="password-toggle" aria-label={showTemporaryPassword ? 'Hide password' : 'Show password'} onClick={() => setShowTemporaryPassword(value => !value)}>{showTemporaryPassword ? '◉' : '◎'}</button></span></label>
         {passwordChangeError && <p className="auth-error">{passwordChangeError}</p>}
         <button className="auth-primary" type="submit">Update password</button>
       </form>
@@ -2442,7 +2681,7 @@ function App() {
       <div className="auth-brand">
         <div className="auth-brand-mark">T<span /></div>
         <div className="auth-eyebrow"><span />TAJIRI BUSINESS OS</div>
-        <strong>One workspace.<br />Every sale.</strong>
+        <strong>Karibu.<br />Every sale, accounted.</strong>
         <span>REGISTER POS-01 • KSh • {vatRate}% VAT</span>
         <p>Move faster at checkout, stay in control of stock, and keep every transaction in sight.</p>
         <div className="auth-benefits">
@@ -2451,11 +2690,16 @@ function App() {
           <span><b>•</b> Clear reports</span>
         </div>
       </div>
-      {locked ? pinFallbackToPassword ? <form className="auth-card" onSubmit={verifyPasswordAfterPinFailure}>
+      {locked ? redirectNotice ? <div className="auth-card register-redirect-card"><RegisterRedirectNotice
+        registerLabel={`REGISTER POS-01 • KSh • ${vatRate}% VAT`}
+        message={redirectNotice.message}
+        timedOut={redirectTimedOut}
+        onRetry={retryRegisterRedirect}
+      /></div> : pinFallbackToPassword ? <form className="auth-card" onSubmit={verifyPasswordAfterPinFailure}>
         <div className="auth-avatar">{session?.actor || 'JM'}</div><small>PIN NOT ACCEPTED</small><h1>Verify your password</h1>
         <p>Enter the account password to continue. The register stays locked until it is verified.</p>
         <label>Email<span className="auth-input"><i>@</i><input name="email" type="email" value={session?.email || ''} autoComplete="username" readOnly required /></span></label>
-        <label>Password<span className="auth-input"><i>•</i><input name="password" type="password" autoComplete="current-password" placeholder="Enter account password" required /></span></label>
+        <label>Password<span className="auth-input password-input"><i>•</i><input name="password" type={showFallbackPassword ? 'text' : 'password'} autoComplete="current-password" placeholder="Enter account password" required /><button type="button" className="password-toggle" aria-label={showFallbackPassword ? 'Hide password' : 'Show password'} onClick={() => setShowFallbackPassword(value => !value)}>{showFallbackPassword ? '◉' : '◎'}</button></span></label>
         {authError && <p className="auth-error">{authError}</p>}<button className="auth-primary" type="submit">Verify password and unlock</button>
         <button className="auth-link" type="button" onClick={() => { setPinFallbackToPassword(false); setPin(''); setAuthError('') }}>Try PIN again</button>
       </form> : <form className="auth-card pin-card" onSubmit={unlock}>
@@ -2479,12 +2723,14 @@ function App() {
         <div className="auth-card-top"><span className="auth-status-dot" /><span>{authMode === 'signup' ? 'NEW STORE' : 'STORE ACCESS'}</span></div>
         <small>{authMode === 'signup' ? 'CREATE BUSINESS ACCOUNT' : 'WELCOME BACK'}</small>
         <h1>{authMode === 'signup' ? 'Set up Tajiri POS' : 'Sign in to your store'}<span className="auth-heading-accent" /></h1>
+        {authMode === 'signup' && <p className="auth-privacy-note">By creating an account, you allow the Tajiri platform administrator to access and review business data for support and operations. This access is read-only; it does not allow the administrator to record sales or change your business settings.</p>}
         {authMode === 'signup' && <>
           <label>Business name<input name="business" placeholder="Tajiri Minimart" required /></label>
+          <label>Phone number<span className="auth-input"><i>☎</i><input name="phone" type="tel" inputMode="tel" autoComplete="tel" placeholder="0712 345 678 or 254712345678" required /></span></label>
           <fieldset className="selling-mode-picker"><legend>What are you selling?</legend><div>{sellingModes.map(mode => <button type="button" key={mode.id} className={signupMode === mode.id ? 'selected' : ''} onClick={() => setSignupMode(mode.id)}><strong>{mode.label}</strong><small>{mode.profile}</small></button>)}</div></fieldset>
         </>}
         <label>Email<span className="auth-input"><i>@</i><input name="email" type="email" placeholder="you@example.com" autoComplete="email" required /></span></label>
-        <label>Password<span className="auth-input"><i>•</i><input name="password" type="password" placeholder={authMode === 'signup' ? 'At least 10 characters' : 'Enter password'} autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'} required /></span></label>
+        <label>Password<span className="auth-input password-input"><i>•</i><input name="password" type={showLoginPassword ? 'text' : 'password'} placeholder={authMode === 'signup' ? 'At least 10 characters' : 'Enter password'} autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'} required /><button type="button" className="password-toggle" aria-label={showLoginPassword ? 'Hide password' : 'Show password'} onClick={() => setShowLoginPassword(value => !value)}>{showLoginPassword ? '◉' : '◎'}</button></span></label>
         {authMode === 'signup' && <label>Manager PIN<span className="auth-input"><i>#</i><input name="managerPin" inputMode="numeric" maxLength="6" placeholder="4–6 digits" required /></span></label>}
         {authError && <p className="auth-error">{authError}</p>}<button className="auth-primary" type="submit">{authMode === 'signup' ? 'Create account' : 'Sign in'}</button>
         {authMessage && <p className="auth-message">{authMessage}</p>}
@@ -2502,8 +2748,8 @@ function App() {
   const editingEmployee = modal?.type === 'employee' ? modal.employee || null : null
 
   return <div className={`tajiri-app theme-${theme}${dark ? ' dark' : ''}${view === 'sales' ? ' register-active' : ''}`}>
-    <aside className="sidebar"><div className="brand"><div>T</div><span>{activeBusinessName}</span></div>
-      <nav>{nav.filter(([id]) => id !== 'employees' || canManageEmployees).map(([id, icon, label]) => <button key={id} className={view === id ? 'nav active' : 'nav'} onClick={() => setView(id)}><span>{icon}</span><b>{label}</b>{id === 'orders' && held.length > 0 && <em>{held.length}</em>}</button>)}</nav>
+    <aside className="sidebar"><div className="brand"><div>T</div><span>{activeBusinessName}</span>{isPro ? <em className="brand-pro">PRO</em> : <em className="brand-free">FREE</em>}</div>
+      <nav>{nav.filter(([id]) => (id !== 'employees' || canManageEmployees) && (id !== 'inventory' || isPro)).map(([id, icon, label]) => <button key={id} className={view === id ? 'nav active' : 'nav'} onClick={() => setView(id)}><span>{icon}</span><b>{label}</b>{id === 'orders' && held.length > 0 && <em>{held.length}</em>}</button>)}</nav>
       <div className="sidebar-bottom">
         <button className="nav" onClick={openSettings}><span>⚙</span><b>Settings</b></button>
         <button className="nav" onClick={logout}><span>↪</span><b>Sign out</b></button>
@@ -2513,10 +2759,10 @@ function App() {
         </div>
       </div>
     </aside>
-    <main className="main"><header className="topbar"><div><small>{activeBusinessName.toUpperCase()}</small><h1>{view === 'sales' ? (posSettings.sellingMode === 'restaurant' ? 'New Ticket' : 'New Sale') : nav.find(n => n[0] === view)?.[2] || 'Dashboard'}</h1></div><div className="top-actions"><div className="workspace-switcher"><select aria-label="Active project" value={activeWorkspace.projectId} disabled={!['owner', 'manager', 'admin'].includes(String(session.role).toLowerCase())} onChange={event => {
+    <main className="main"><header className="topbar"><div><small>{activeBusinessName.toUpperCase()}</small><h1>{view === 'sales' ? (posSettings.sellingMode === 'restaurant' ? 'New Ticket' : 'New Sale') : nav.find(n => n[0] === view)?.[2] || 'Dashboard'}</h1></div><div className="top-actions"><div className="workspace-switcher"><select aria-label="Active project" value={activeWorkspace.projectId} disabled={!isPlatformAdmin && !['owner', 'manager', 'admin'].includes(String(session.role).toLowerCase())} onChange={event => {
       const project = workspaces.find(item => item.id === event.target.value)
       if (project?.branches[0]) switchWorkspace(project.id, project.branches[0].id)
-    }}>{workspaces.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select><select aria-label="Active branch" value={activeWorkspace.branchId} disabled={!['owner', 'manager', 'admin'].includes(String(session.role).toLowerCase())} onChange={event => switchWorkspace(activeWorkspace.projectId, event.target.value)}>{(activeProject?.branches || []).map(branch => <option key={branch.id} value={branch.id}>{branch.name} · {branch.station_code}</option>)}</select></div><button className="hold" onClick={holdOrder}>Ⅱ Hold <kbd>F9</kbd></button><button className={`sync ${apiOnline ? '' : 'offline'}`} onClick={() => queuedSales.length && setView('orders')} title={queuedSales.length ? 'View offline sales' : 'Connection status'}>● {queuedSales.length ? `${queuedSales.length} pending` : apiOnline ? 'Synced' : 'Offline'}</button><button className="settings-button" title="Settings" onClick={openSettings}>⚙ <span>Settings</span></button><button className="bell" title="Lock register" onClick={() => { logEvent('auth.pin_lock', { status: 'locked' }); lockScreen('Register locked') }}>♢</button></div></header>{renderView()}</main>
+    }}>{workspaces.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select><select aria-label="Active branch" value={activeWorkspace.branchId} disabled={!isPlatformAdmin && !['owner', 'manager', 'admin'].includes(String(session.role).toLowerCase())} onChange={event => switchWorkspace(activeWorkspace.projectId, event.target.value)}>{(activeProject?.branches || []).map(branch => <option key={branch.id} value={branch.id}>{branch.name} · {branch.station_code}</option>)}</select></div><button className="hold" onClick={holdOrder}>Ⅱ Hold <kbd>F9</kbd></button><button className={`sync ${apiOnline ? '' : 'offline'}`} onClick={() => queuedSales.length && setView('orders')} title={queuedSales.length ? 'View offline sales' : 'Connection status'}>● {queuedSales.length ? `${queuedSales.length} pending` : apiOnline ? 'Synced' : 'Offline'}</button><button className="settings-button" title="Settings" onClick={openSettings}>⚙ <span>Settings</span></button><button className="bell" title="Lock register" onClick={() => { logEvent('auth.pin_lock', { status: 'locked' }); lockScreen('Register locked') }}>♢</button></div></header>{renderView()}</main>
 
     <nav className="mobile-bottom-nav" aria-label="Primary navigation">
       {nav.filter(([id]) => ['sales', 'dashboard', 'orders', 'products', 'inventory', 'help'].includes(id)).map(([id, icon, label]) => (
@@ -2525,6 +2771,15 @@ function App() {
         </button>
       ))}
     </nav>
+
+    {redirectNotice && <div className="register-redirect-overlay">
+      <RegisterRedirectNotice
+        registerLabel={`REGISTER POS-01 • KSh • ${vatRate}% VAT`}
+        message={redirectNotice.message}
+        timedOut={redirectTimedOut}
+        onRetry={retryRegisterRedirect}
+      />
+    </div>}
 
     {paymentOpen && <div className="modal-backdrop"><div className="modal payment-modal"><button className="modal-close" onClick={() => setPaymentOpen(false)}>×</button><small>CHECKOUT</small><h2>Complete payment</h2><div className="due"><span>Amount due</span><strong>{money(total)}</strong></div><div className="payment-options">{paymentMethods.map(p => <button key={p} className={payment === p ? 'active' : ''} onClick={() => setPayment(p)}>{p}</button>)}</div>
       {payment === 'Cash' && <div className="payment-fields"><label>Cash received</label><input type="number" min="0" step="0.01" value={cashReceived} onChange={e => setCashReceived(e.target.value)} placeholder="Enter amount" /><div className="tenders">{['Exact','100','500','1000'].map(v => <button key={v} type="button" onClick={() => setCashReceived(v === 'Exact' ? String(total) : v)}>{v}</button>)}</div>{cashReceived && Number(cashReceived) >= total && <small>Change: {money(Number(cashReceived) - total)}</small>}</div>}
@@ -2550,6 +2805,7 @@ function App() {
           <button type="button" className={settingsTab === 'register' ? 'active' : ''} onClick={() => setSettingsTab('register')}>Cashier</button>
           <button type="button" className={settingsTab === 'admin' ? 'active' : ''} onClick={() => setSettingsTab('admin')}>Manager / Admin</button>
           <button type="button" className={settingsTab === 'services' ? 'active' : ''} onClick={() => setSettingsTab('services')}>Integrations</button>
+          <button type="button" className={settingsTab === 'subscription' ? 'active' : ''} onClick={() => setSettingsTab('subscription')}>Tajiri Pro</button>
         </div>
         {settingsTab === 'register' && <>
           <section className="settings-section">
@@ -2567,10 +2823,32 @@ function App() {
           <section className="settings-section">
             <h3>Register appearance</h3>
             <div className="theme-picker"><label>Interface theme · {themeOptions.length} choices</label><div>{themeOptions.map(([id,label]) => <button key={id} type="button" className={theme === id ? 'active' : ''} onClick={() => setTheme(id)}><i className={`theme-preview ${id}`} /><span>{label}</span></button>)}</div></div>
-            <div className="settings-list"><Setting label="Dark theme" checked={dark} onClick={() => setDark(!dark)} /></div>
+            <div className="appearance-mode"><label>Color mode</label><div>{[['system','System'],['light','Light'],['dark','Dark']].map(([id,label]) => <button type="button" key={id} className={themePreference === id ? 'active' : ''} onClick={() => setThemePreference(id)}>{label}</button>)}</div></div>
           </section>
           <button type="button" className="complete" onClick={() => { setModal(null); notify('Register preferences saved') }}>Done</button>
         </>}
+        {settingsTab === 'subscription' && (
+          <section className="settings-section subscription-panel">
+            <div className="subscription-plan-head">
+              <div><small>TAJIRI PRO</small><h3>{isPro ? 'Your Pro plan is active' : 'Unlock your full POS'}</h3></div>
+              <strong>KSh 100 <span>/ month</span></strong>
+            </div>
+            <p className="settings-help">Includes branch and stock management, employee accounts, M-Pesa checkout, loyalty and customer credit, and accounting exports.</p>
+            {isPro ? (
+              <div className="subscription-active">
+                <strong>Pro access enabled</strong>
+                {projectSubscription.expires_at && <small>Renews or expires {new Date(projectSubscription.expires_at).toLocaleDateString('en-KE')}</small>}
+              </div>
+            ) : (
+              <form className="subscription-pay-form" onSubmit={payForPro}>
+                <label>M-Pesa phone number<input name="phone" type="tel" inputMode="tel" value={subscriptionPhone} onChange={event => setSubscriptionPhone(event.target.value)} placeholder="0712 345 678" required /></label>
+                <button type="submit" className="complete" disabled={subscriptionLoading}>{subscriptionLoading ? 'Sending M-Pesa prompt…' : 'Pay KSh 100 with M-Pesa'}</button>
+              </form>
+            )}
+            {subscriptionMessage && <p className={projectSubscription.status === 'pending' ? 'subscription-pending' : 'subscription-message'} role="status">{subscriptionMessage}</p>}
+            <p className="subscription-fallback"><span>Or pay manually to</span><strong>0116311775</strong><small>Send KSh 100 with your business name as the reference, then contact the Tajiri administrator for activation.</small></p>
+          </section>
+        )}
         {(settingsTab === 'admin' || settingsTab === 'services') && !settingsAdminUnlocked && <form className="settings-unlock" onSubmit={unlockSettingsAdmin}>
           <strong>Manager approval required</strong>
           <p>Tax, payment, and integration settings are restricted. Enter an active owner or manager PIN to continue.</p>

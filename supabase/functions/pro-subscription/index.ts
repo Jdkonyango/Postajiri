@@ -1,0 +1,218 @@
+import { createClient } from 'npm:@supabase/supabase-js@2'
+
+const corsHeaders = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+}
+
+const response = (body: Record<string, unknown>, status = 200) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+  })
+
+const normalizedPhone = (value: unknown) => {
+  const digits = String(value || '').replace(/\D/g, '')
+  if (/^0[17]\d{8}$/.test(digits)) return `254${digits.slice(1)}`
+  if (/^254[17]\d{8}$/.test(digits)) return digits
+  return ''
+}
+
+const darajaBaseUrl = (environment: string) =>
+  environment === 'production'
+    ? 'https://api.safaricom.co.ke'
+    : 'https://sandbox.safaricom.co.ke'
+
+Deno.serve(async req => {
+  if (req.method === 'OPTIONS') return response({ status: 'ok' })
+  if (req.method !== 'POST') return response({ message: 'Method not allowed' }, 405)
+
+  const url = Deno.env.get('SUPABASE_URL')
+  const anonKey = Deno.env.get('SUPABASE_ANON_KEY')
+  const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
+  if (!url || !anonKey || !serviceRoleKey) {
+    return response({ message: 'Supabase service configuration is missing' }, 500)
+  }
+
+  const admin = createClient(url, serviceRoleKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  })
+
+  let callbackProbe: { Body?: { stkCallback?: unknown } } | null = null
+  if (!req.headers.has('Authorization')) {
+    try {
+      callbackProbe = await req.clone().json()
+    } catch {
+      callbackProbe = null
+    }
+  }
+  if (callbackProbe?.Body?.stkCallback) {
+    try {
+      const body = await req.json()
+      const callback = body?.Body?.stkCallback
+      const checkoutRequestId = callback?.CheckoutRequestID
+      if (!checkoutRequestId) return response({ message: 'CheckoutRequestID is missing' }, 400)
+
+      if (callback?.ResultCode === 0) {
+        const callbackItems = callback?.CallbackMetadata?.Item || []
+        const valueFor = (name: string) => callbackItems.find?.(
+          (item: { Name?: string; Value?: unknown }) => item.Name === name,
+        )?.Value
+        const receipt = valueFor('MpesaReceiptNumber')
+        const amount = Number(valueFor('Amount') || 0)
+        const callbackPhone = normalizedPhone(valueFor('PhoneNumber'))
+        const subscription = await admin
+          .from('project_subscriptions')
+          .select('project_id,status,mpesa_receipt')
+          .eq('checkout_request_id', String(checkoutRequestId))
+          .maybeSingle()
+        if (subscription.error) throw subscription.error
+        if (!subscription.data) return response({ message: 'Subscription checkout was not found' }, 404)
+        if (!receipt || amount !== 100 || !callbackPhone) {
+          return response({ message: 'Daraja callback did not contain a valid KSh 100 payment' }, 400)
+        }
+        if (subscription.data.status === 'active' && subscription.data.mpesa_receipt === String(receipt)) {
+          return response({ status: 'received', duplicate: true })
+        }
+
+        const startsAt = new Date()
+        const expiresAt = new Date(startsAt)
+        expiresAt.setUTCMonth(expiresAt.getUTCMonth() + 1)
+        const { error } = await admin
+          .from('project_subscriptions')
+          .update({
+            plan: 'pro',
+            status: 'active',
+            monthly_price: 100,
+            starts_at: startsAt.toISOString(),
+            expires_at: expiresAt.toISOString(),
+            mpesa_receipt: receipt ? String(receipt) : null,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('project_id', subscription.data.project_id)
+        if (error) throw error
+      } else {
+        await admin
+          .from('project_subscriptions')
+          .update({ status: 'inactive', updated_at: new Date().toISOString() })
+          .eq('checkout_request_id', String(checkoutRequestId))
+      }
+      return response({ status: 'received' })
+    } catch (error) {
+      console.error('Daraja callback failed', error)
+      return response({ message: 'Callback could not be processed' }, 500)
+    }
+  }
+
+  const authorization = req.headers.get('Authorization')
+  if (!authorization?.startsWith('Bearer ')) return response({ message: 'Sign in is required' }, 401)
+
+  const authenticated = createClient(url, anonKey, {
+    global: { headers: { Authorization: authorization } },
+    auth: { autoRefreshToken: false, persistSession: false },
+  })
+  const { data: authData, error: authError } = await authenticated.auth.getUser()
+  if (authError || !authData.user) return response({ message: 'A valid sign-in is required' }, 401)
+
+  let body: { projectId?: unknown; phone?: unknown }
+  try {
+    body = await req.json()
+  } catch {
+    return response({ message: 'Request body must be valid JSON' }, 400)
+  }
+
+  const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : ''
+  const phone = normalizedPhone(body.phone)
+  if (!projectId) return response({ message: 'A project is required' }, 400)
+  if (!phone) return response({ message: 'Enter a valid Kenyan phone number' }, 400)
+
+  const { data: membership, error: membershipError } = await admin
+    .from('project_members')
+    .select('role')
+    .eq('project_id', projectId)
+    .eq('user_id', authData.user.id)
+    .maybeSingle()
+  if (membershipError) return response({ message: membershipError.message }, 500)
+  if (membership?.role !== 'owner') return response({ message: 'Only the project owner can start a subscription' }, 403)
+
+  const consumerKey = Deno.env.get('MPESA_CONSUMER_KEY')
+  const consumerSecret = Deno.env.get('MPESA_CONSUMER_SECRET')
+  const passkey = Deno.env.get('MPESA_PASSKEY')
+  const shortcode = Deno.env.get('MPESA_SHORTCODE')
+  const callbackUrl = Deno.env.get('MPESA_CALLBACK_URL')
+  const environment = Deno.env.get('MPESA_ENVIRONMENT') === 'production' ? 'production' : 'sandbox'
+  if (!consumerKey || !consumerSecret || !passkey || !shortcode || !callbackUrl) {
+    return response({
+      message: 'M-Pesa Daraja is not configured. Ask the Tajiri administrator to add Supabase Edge Function secrets.',
+      code: 'MPESA_NOT_CONFIGURED',
+    }, 503)
+  }
+
+  const baseUrl = darajaBaseUrl(environment)
+  const credentials = btoa(`${consumerKey}:${consumerSecret}`)
+  const tokenResponse = await fetch(`${baseUrl}/oauth/v1/generate?grant_type=client_credentials`, {
+    headers: { Authorization: `Basic ${credentials}` },
+  })
+  const tokenBody = await tokenResponse.json()
+  if (!tokenResponse.ok || !tokenBody.access_token) {
+    return response({ message: 'Could not authenticate with M-Pesa Daraja' }, 502)
+  }
+
+  const timestamp = new Date()
+  const timestampText = [
+    timestamp.getUTCFullYear(),
+    String(timestamp.getUTCMonth() + 1).padStart(2, '0'),
+    String(timestamp.getUTCDate()).padStart(2, '0'),
+    String(timestamp.getUTCHours()).padStart(2, '0'),
+    String(timestamp.getUTCMinutes()).padStart(2, '0'),
+    String(timestamp.getUTCSeconds()).padStart(2, '0'),
+  ].join('')
+  const password = btoa(`${shortcode}${passkey}${timestampText}`)
+
+  const stkResponse = await fetch(`${baseUrl}/mpesa/stkpush/v1/processrequest`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${tokenBody.access_token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      BusinessShortCode: shortcode,
+      Password: password,
+      Timestamp: timestampText,
+      TransactionType: 'CustomerPayBillOnline',
+      Amount: 100,
+      PartyA: phone,
+      PartyB: shortcode,
+      PhoneNumber: phone,
+      CallBackURL: callbackUrl,
+      AccountReference: projectId.slice(0, 12),
+      TransactionDesc: 'Tajiri POS Pro monthly',
+    }),
+  })
+  const stkBody = await stkResponse.json()
+  if (!stkResponse.ok) {
+    return response({ message: stkBody.errorMessage || 'M-Pesa STK Push could not be started' }, 502)
+  }
+  if (!stkBody.CheckoutRequestID) {
+    return response({ message: stkBody.errorMessage || 'M-Pesa did not return a checkout request' }, 502)
+  }
+
+  const { error: subscriptionError } = await admin
+    .from('project_subscriptions')
+    .upsert({
+      project_id: projectId,
+      plan: 'pro',
+      status: 'pending',
+      monthly_price: 100,
+      checkout_request_id: String(stkBody.CheckoutRequestID),
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'project_id' })
+  if (subscriptionError) return response({ message: subscriptionError.message }, 500)
+
+  return response({
+    status: 'pending',
+    checkoutRequestId: String(stkBody.CheckoutRequestID),
+    customerMessage: stkBody.CustomerMessage || 'Check your phone and enter your M-Pesa PIN.',
+  })
+})

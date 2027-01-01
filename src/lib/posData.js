@@ -21,6 +21,33 @@ const unwrap = ({ data, error }) => {
   return data
 }
 
+export async function getProjectSubscription(projectId) {
+  if (shouldUseLocalApi()) {
+    return { project_id: projectId, plan: 'free', status: 'inactive', monthly_price: 100, expires_at: null }
+  }
+  return unwrap(await client().rpc('get_project_subscription', {
+    p_project_id: projectId,
+  }))
+}
+
+export async function startProSubscription(projectId, phone) {
+  if (shouldUseLocalApi()) {
+    throw new Error('M-Pesa subscriptions require Supabase configuration')
+  }
+  const { data, error } = await client().functions.invoke('pro-subscription', {
+    body: { projectId, phone },
+  })
+  if (error) throw error
+  return data
+}
+
+export async function getPlatformAdminStatus() {
+  if (shouldUseLocalApi()) return false
+  const { data, error } = await client().rpc('is_platform_admin')
+  if (error) throw error
+  return data === true
+}
+
 export async function listWorkspaces() {
   if (shouldUseLocalApi()) {
     const data = await apiRequest('/api/workspaces.php')
@@ -59,7 +86,7 @@ export async function createWorkspace({ type, name, project_id, branch_name, sta
     p_type: type,
     p_name: name,
     p_project_id: project_id || null,
-    p_branch_name: branch_name || 'Main Branch',
+    p_branch_name: type === 'branch' ? name : branch_name || 'Main Branch',
     p_station_code: station_code || null,
     p_selling_mode: selling_mode || 'retail',
   }))
@@ -100,7 +127,6 @@ export async function listBranchProducts(projectId, branchId) {
     .select('price,cost,stock,product:products!inner(id,sku,name,category,barcode,tax_rate)')
     .eq('project_id', projectId)
     .eq('branch_id', branchId)
-    .order('name', { referencedTable: 'products' })
 
   if (error) throw error
   return data.map(row => ({
@@ -114,7 +140,7 @@ export async function listBranchProducts(projectId, branchId) {
     stock: Number(row.stock),
     barcode: row.product.barcode || '',
     linked: true,
-  }))
+  })).sort((a, b) => a.name.localeCompare(b.name))
 }
 
 export async function listCatalogProducts(projectId, branchId) {

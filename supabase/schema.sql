@@ -16,6 +16,11 @@ create table if not exists public.project_members (
   primary key (project_id, user_id)
 );
 
+create table if not exists public.platform_admins (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+
 create table if not exists public.branches (
   id text primary key,
   project_id text not null references public.projects(id) on delete cascade,
@@ -116,8 +121,34 @@ create table if not exists public.operating_expenses (
   foreign key (project_id, branch_id) references public.branches(project_id, id)
 );
 
+create table if not exists public.project_subscriptions (
+  project_id text primary key references public.projects(id) on delete cascade,
+  plan text not null default 'free' check (plan in ('free', 'pro')),
+  status text not null default 'inactive' check (status in ('inactive', 'pending', 'active', 'expired', 'cancelled')),
+  monthly_price numeric(10, 2) not null default 100 check (monthly_price >= 0),
+  starts_at timestamptz,
+  expires_at timestamptz,
+  checkout_request_id text,
+  mpesa_receipt text,
+  updated_at timestamptz not null default now()
+);
+
 create index if not exists operating_expenses_scope_date_idx
   on public.operating_expenses (project_id, branch_id, expense_date desc);
+
+create or replace function public.is_platform_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select auth.uid() is not null and exists (
+    select 1
+    from public.platform_admins as admin
+    where admin.user_id = auth.uid()
+  );
+$$;
 
 create or replace function public.is_project_member(
   p_project_id text,
@@ -156,6 +187,96 @@ as $$
       and member.user_id = auth.uid()
       and member.role = any (p_roles)
   );
+$$;
+
+create or replace function public.has_pro_subscription(p_project_id text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1
+    from public.project_subscriptions
+    where project_id = p_project_id
+      and plan = 'pro'
+      and status = 'active'
+      and (expires_at is null or expires_at > now())
+  );
+$$;
+
+create or replace function public.get_project_subscription(p_project_id text)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case
+    when not public.is_project_member(p_project_id) then null
+    else coalesce(
+      (select to_jsonb(subscription) from public.project_subscriptions subscription where subscription.project_id = p_project_id),
+      jsonb_build_object('project_id', p_project_id, 'plan', 'free', 'status', 'inactive', 'monthly_price', 100, 'starts_at', null, 'expires_at', null, 'checkout_request_id', null, 'mpesa_receipt', null)
+    )
+  end;
+$$;
+
+create or replace function public.activate_project_subscription(
+  p_project_id text,
+  p_months integer default 1,
+  p_mpesa_receipt text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_subscription public.project_subscriptions%rowtype;
+  v_current_expiry timestamptz;
+  v_starts_at timestamptz;
+  v_expires_at timestamptz;
+begin
+  if not public.is_platform_admin() then
+    raise exception 'Only the Tajiri platform administrator can activate subscriptions';
+  end if;
+  if p_months is null or p_months < 1 or p_months > 24 then
+    raise exception 'Subscription months must be between 1 and 24';
+  end if;
+  if not exists (select 1 from public.projects where id = p_project_id) then
+    raise exception 'Project not found';
+  end if;
+
+  select expires_at into v_current_expiry
+  from public.project_subscriptions
+  where project_id = p_project_id;
+
+  v_starts_at := coalesce(v_current_expiry, now());
+  if v_starts_at < now() then
+    v_starts_at := now();
+  end if;
+  v_expires_at := v_starts_at + make_interval(months => p_months);
+
+  insert into public.project_subscriptions (
+    project_id, plan, status, monthly_price, starts_at, expires_at, mpesa_receipt, updated_at
+  )
+  values (
+    p_project_id, 'pro', 'active', 100, v_starts_at, v_expires_at,
+    nullif(btrim(coalesce(p_mpesa_receipt, '')), ''), now()
+  )
+  on conflict (project_id) do update set
+    plan = excluded.plan,
+    status = excluded.status,
+    monthly_price = 100,
+    starts_at = public.project_subscriptions.starts_at,
+    expires_at = excluded.expires_at,
+    mpesa_receipt = coalesce(excluded.mpesa_receipt, public.project_subscriptions.mpesa_receipt),
+    updated_at = now()
+  returning * into v_subscription;
+
+  return to_jsonb(v_subscription);
+end;
 $$;
 
 create or replace function public.create_workspace(
@@ -201,6 +322,9 @@ begin
     v_project_id := p_project_id;
     if not public.is_project_member(v_project_id, array['owner', 'manager']::text[]) then
       raise exception 'Manager access is required to add a branch' using errcode = '42501';
+    end if;
+    if not public.has_pro_subscription(v_project_id) then
+      raise exception 'Branches require an active Tajiri Pro subscription' using errcode = '42501';
     end if;
   else
     raise exception 'Workspace type must be project or branch';
@@ -317,6 +441,9 @@ begin
   if not public.is_project_member(p_project_id, array['owner', 'manager']::text[]) then
     raise exception 'Manager access is required to change products' using errcode = '42501';
   end if;
+  if not public.has_pro_subscription(p_project_id) then
+    raise exception 'Inventory and stock controls require an active Tajiri Pro subscription' using errcode = '42501';
+  end if;
   if not exists (
     select 1 from public.branches
     where id = p_branch_id and project_id = p_project_id
@@ -389,7 +516,7 @@ declare
   v_phone text;
   v_reference text;
   v_subtotal numeric := 0;
-  v_discount numeric := coalesce(nullif(p_sale->>'discount', '')::numeric, 0);
+  v_discount numeric := round(coalesce(nullif(p_sale->>'discount', '')::numeric, 0), 2);
   v_vat numeric := 0;
   v_taxable numeric;
   v_total numeric;
@@ -446,6 +573,9 @@ begin
 
   if v_payment not in ('Cash', 'M-Pesa', 'Card', 'Split') then
     raise exception 'Payment method is invalid';
+  end if;
+  if v_payment in ('M-Pesa', 'Split') and not public.has_pro_subscription(p_project_id) then
+    raise exception 'M-Pesa and split checkout require an active Tajiri Pro subscription' using errcode = '42501';
   end if;
   if v_discount < 0 then
     raise exception 'Discount cannot be negative';
@@ -524,7 +654,7 @@ begin
       v_tax_rate := coalesce(v_tax_rate, v_project.vat_rate);
     end if;
 
-    v_line_subtotal := v_price * v_quantity;
+    v_line_subtotal := round(v_price * v_quantity, 2);
     v_subtotal := v_subtotal + v_line_subtotal;
     v_lines := v_lines || jsonb_build_array(jsonb_build_object(
       'product_id', v_product_id,
@@ -547,7 +677,10 @@ begin
     select value from jsonb_array_elements(v_lines) as line(value)
   loop
     v_line_subtotal := (v_line->>'subtotal')::numeric;
-    v_line_taxable := v_line_subtotal - v_discount * v_line_subtotal / nullif(v_subtotal, 0);
+    v_line_taxable := case
+      when v_subtotal = 0 then v_line_subtotal
+      else v_line_subtotal - v_discount * v_line_subtotal / v_subtotal
+    end;
     v_tax_rate := (v_line->>'tax_rate')::numeric;
     if v_project.tax_inclusive then
       v_vat := v_vat + v_line_taxable * v_tax_rate / (100 + v_tax_rate);
@@ -556,8 +689,9 @@ begin
     end if;
   end loop;
 
-  v_taxable := v_subtotal - v_discount;
-  v_total := case when v_project.tax_inclusive then v_taxable else v_taxable + v_vat end;
+  v_vat := round(v_vat, 2);
+  v_taxable := round(v_subtotal - v_discount, 2);
+  v_total := round(case when v_project.tax_inclusive then v_taxable else v_taxable + v_vat end, 2);
 
   if v_payment = 'Cash' and (v_cash_received is null or v_cash_received < v_total) then
     raise exception 'Cash received is less than the amount due';
@@ -689,17 +823,19 @@ $$;
 
 alter table public.projects enable row level security;
 alter table public.project_members enable row level security;
+alter table public.platform_admins enable row level security;
 alter table public.branches enable row level security;
 alter table public.products enable row level security;
 alter table public.branch_products enable row level security;
 alter table public.sales enable row level security;
 alter table public.sale_items enable row level security;
 alter table public.operating_expenses enable row level security;
+alter table public.project_subscriptions enable row level security;
 
 drop policy if exists projects_select_member on public.projects;
 create policy projects_select_member on public.projects
   for select to authenticated
-  using (public.is_project_member(id));
+  using (public.is_platform_admin() or public.is_project_member(id));
 drop policy if exists projects_update_manager on public.projects;
 create policy projects_update_manager on public.projects
   for update to authenticated
@@ -709,12 +845,16 @@ create policy projects_update_manager on public.projects
 drop policy if exists project_members_select_self_or_manager on public.project_members;
 create policy project_members_select_self_or_manager on public.project_members
   for select to authenticated
-  using (user_id = auth.uid() or public.is_project_member(project_id, array['owner', 'manager']::text[]));
+  using (
+    public.is_platform_admin()
+    or user_id = auth.uid()
+    or public.is_project_member(project_id, array['owner', 'manager']::text[])
+  );
 
 drop policy if exists branches_select_member on public.branches;
 create policy branches_select_member on public.branches
   for select to authenticated
-  using (public.is_project_member(project_id));
+  using (public.is_platform_admin() or public.is_project_member(project_id));
 drop policy if exists branches_update_manager on public.branches;
 create policy branches_update_manager on public.branches
   for update to authenticated
@@ -724,7 +864,7 @@ create policy branches_update_manager on public.branches
 drop policy if exists products_select_member on public.products;
 create policy products_select_member on public.products
   for select to authenticated
-  using (public.is_project_member(project_id));
+  using (public.is_platform_admin() or public.is_project_member(project_id));
 drop policy if exists products_write_manager on public.products;
 create policy products_write_manager on public.products
   for all to authenticated
@@ -734,7 +874,7 @@ create policy products_write_manager on public.products
 drop policy if exists branch_products_select_member on public.branch_products;
 create policy branch_products_select_member on public.branch_products
   for select to authenticated
-  using (public.is_branch_member(branch_id));
+  using (public.is_platform_admin() or public.is_branch_member(branch_id));
 drop policy if exists branch_products_write_manager on public.branch_products;
 create policy branch_products_write_manager on public.branch_products
   for all to authenticated
@@ -744,13 +884,13 @@ create policy branch_products_write_manager on public.branch_products
 drop policy if exists sales_select_member on public.sales;
 create policy sales_select_member on public.sales
   for select to authenticated
-  using (public.is_branch_member(branch_id));
+  using (public.is_platform_admin() or public.is_branch_member(branch_id));
 
 drop policy if exists sale_items_select_member on public.sale_items;
 create policy sale_items_select_member on public.sale_items
   for select to authenticated
   using (
-    exists (
+    public.is_platform_admin() or exists (
       select 1 from public.sales as sale
       where sale.id = sale_items.sale_id
         and public.is_branch_member(sale.branch_id)
@@ -760,20 +900,34 @@ create policy sale_items_select_member on public.sale_items
 drop policy if exists operating_expenses_select_manager on public.operating_expenses;
 create policy operating_expenses_select_manager on public.operating_expenses
   for select to authenticated
-  using (public.is_project_member(project_id, array['owner', 'manager']::text[]));
+  using (
+    public.is_platform_admin()
+    or public.is_project_member(project_id, array['owner', 'manager']::text[])
+  );
+
+drop policy if exists project_subscriptions_select_member on public.project_subscriptions;
+create policy project_subscriptions_select_member on public.project_subscriptions
+  for select to authenticated
+  using (public.is_platform_admin() or public.is_project_member(project_id));
 
 grant usage on schema public to authenticated;
 grant select, update on public.projects to authenticated;
 grant select on public.project_members to authenticated;
+revoke all on public.platform_admins from public, anon, authenticated;
 grant select, update on public.branches to authenticated;
 grant select, insert, update, delete on public.products to authenticated;
 grant select, insert, update, delete on public.branch_products to authenticated;
 grant select on public.sales, public.sale_items to authenticated;
 grant select on public.operating_expenses to authenticated;
+grant select on public.project_subscriptions to authenticated;
 grant usage, select on sequence public.sale_items_id_seq to authenticated;
 
 revoke all on function public.is_project_member(text, text[]) from public, anon;
 revoke all on function public.is_branch_member(text, text[]) from public, anon;
+revoke all on function public.is_platform_admin() from public, anon;
+revoke all on function public.has_pro_subscription(text) from public, anon;
+revoke all on function public.get_project_subscription(text) from public, anon;
+revoke all on function public.activate_project_subscription(text, integer, text) from public, anon;
 revoke all on function public.create_workspace(text, text, text, text, text, text) from public, anon;
 revoke all on function public.ensure_initial_workspace(text, text) from public, anon;
 revoke all on function public.update_workspace_settings(text, text, text, numeric, boolean, jsonb) from public, anon;
@@ -783,6 +937,10 @@ revoke all on function public.record_operating_expense(text, text, text, text, n
 
 grant execute on function public.is_project_member(text, text[]) to authenticated;
 grant execute on function public.is_branch_member(text, text[]) to authenticated;
+grant execute on function public.is_platform_admin() to authenticated;
+grant execute on function public.has_pro_subscription(text) to authenticated;
+grant execute on function public.get_project_subscription(text) to authenticated;
+grant execute on function public.activate_project_subscription(text, integer, text) to authenticated;
 grant execute on function public.create_workspace(text, text, text, text, text, text) to authenticated;
 grant execute on function public.ensure_initial_workspace(text, text) to authenticated;
 grant execute on function public.update_workspace_settings(text, text, text, numeric, boolean, jsonb) to authenticated;
