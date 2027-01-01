@@ -24,13 +24,42 @@ const darajaBaseUrl = (environment: string) =>
     ? 'https://api.safaricom.co.ke'
     : 'https://sandbox.safaricom.co.ke'
 
+const firstSecret = (...names: string[]) => {
+  for (const name of names) {
+    const value = Deno.env.get(name)?.trim()
+    if (value) return value
+  }
+  return ''
+}
+
+const firstSecretInJson = (name: string, preferredType: 'publishable' | 'secret') => {
+  const raw = Deno.env.get(name)
+  if (!raw) return ''
+  try {
+    const values = JSON.parse(raw) as Record<string, unknown>
+    for (const [key, value] of Object.entries(values)) {
+      if (
+        typeof value === 'string'
+        && (preferredType === 'secret'
+          ? key.toLowerCase().includes('secret') || key.toLowerCase().includes('service')
+          : key.toLowerCase().includes('publishable') || key.toLowerCase().includes('anon'))
+      ) return value
+    }
+    return Object.values(values).find((value): value is string => typeof value === 'string') || ''
+  } catch {
+    return ''
+  }
+}
+
 Deno.serve(async req => {
   if (req.method === 'OPTIONS') return response({ status: 'ok' })
   if (req.method !== 'POST') return response({ message: 'Method not allowed' }, 405)
 
-  const url = Deno.env.get('SUPABASE_URL')
-  const anonKey = Deno.env.get('SUPABASE_ANON_KEY')
-  const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
+  const url = firstSecret('SUPABASE_URL')
+  const anonKey = firstSecretInJson('SUPABASE_PUBLISHABLE_KEYS', 'publishable')
+    || firstSecret('SUPABASE_ANON_KEY')
+  const serviceRoleKey = firstSecretInJson('SUPABASE_SECRET_KEYS', 'secret')
+    || firstSecret('SUPABASE_SERVICE_ROLE_KEY')
   if (!url || !anonKey || !serviceRoleKey) {
     return response({ message: 'Supabase service configuration is missing' }, 500)
   }
