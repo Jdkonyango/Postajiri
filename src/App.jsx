@@ -28,6 +28,8 @@ import {
   getPlatformAdminStatus,
   getProjectSubscription,
   startProSubscription,
+  startMpesaPayment,
+  getMpesaPayment,
   removeInventorySubscription,
   saveBranchProduct,
   subscribeToBranchInventory,
@@ -1968,6 +1970,10 @@ function App() {
       notify('Enter a valid Kenyan mobile number, e.g. 254712345678')
       return
     }
+    if (payment === 'Split' && splitMethod === 'M-Pesa' && !/^254[17]\d{8}$/.test(mpesaPhone.replace(/\s/g,''))) {
+      notify('Enter a valid Kenyan mobile number for the M-Pesa split portion')
+      return
+    }
     if (payment === 'Card' && cardReference.trim().length < 4) {
       notify('Enter a card authorization reference')
       return
@@ -2000,7 +2006,7 @@ function App() {
       split_cash: payment === 'Split' ? splitCashAmount : null,
       split_other: payment === 'Split' ? splitOtherAmount : null,
       split_method: payment === 'Split' ? splitMethod : null,
-      phone: payment === 'M-Pesa' ? mpesaPhone : null,
+      phone: payment === 'M-Pesa' || (payment === 'Split' && splitMethod === 'M-Pesa') ? mpesaPhone : null,
       reference: payment === 'Card' ? cardReference.trim() : payment === 'Split' ? `Cash ${splitCashAmount.toFixed(2)} + ${splitMethod} ${splitOtherAmount.toFixed(2)}; ${cardReference.trim()}` : null,
       items: cart.map(item => ({
         product_id: item.id,
@@ -2011,6 +2017,36 @@ function App() {
 
     setSavingSale(true)
     try {
+      if (payment === 'M-Pesa' || (payment === 'Split' && splitMethod === 'M-Pesa')) {
+        const mpesaAmount = payment === 'M-Pesa' ? total : splitOtherAmount
+        const stk = await startMpesaPayment({
+          projectId: activeWorkspace.projectId,
+          branchId: activeWorkspace.branchId,
+          phone: mpesaPhone.replace(/\s/g, ''),
+          amount: mpesaAmount,
+          saleId: sale.id,
+          purpose: 'sale',
+        })
+        let paymentRecord = null
+        for (let attempt = 0; attempt < 18 && !paymentRecord; attempt += 1) {
+          await new Promise(resolve => window.setTimeout(resolve, 2000))
+          paymentRecord = await getMpesaPayment(
+            activeWorkspace.projectId,
+            activeWorkspace.branchId,
+            stk.checkoutRequestId,
+          )
+          if (paymentRecord?.status === 'failed') {
+            throw new Error(paymentRecord.result_description || 'M-Pesa payment was rejected')
+          }
+          if (paymentRecord?.status !== 'successful') paymentRecord = null
+        }
+        if (!paymentRecord?.mpesa_receipt) {
+          throw new Error('M-Pesa payment was not confirmed. The sale was not completed.')
+        }
+        sale.reference = payment === 'Split'
+          ? `${paymentRecord.mpesa_receipt}; Cash ${splitCashAmount.toFixed(2)} + M-Pesa ${splitOtherAmount.toFixed(2)}`
+          : paymentRecord.mpesa_receipt
+      }
       const result = await completeSaleInCloud(activeWorkspace.projectId, activeWorkspace.branchId, sale)
 
       const authoritativeProducts = products.map(product => {
@@ -2924,10 +2960,10 @@ function App() {
 
     {paymentOpen && <div className="modal-backdrop"><div className="modal payment-modal"><button className="modal-close" onClick={() => setPaymentOpen(false)}>×</button><small>CHECKOUT</small><h2>Complete payment</h2><div className="due"><span>Amount due</span><strong>{money(total)}</strong></div><div className="payment-options">{paymentMethods.map(p => <button key={p} className={payment === p ? 'active' : ''} onClick={() => setPayment(p)}>{p}</button>)}</div>
       {payment === 'Cash' && <div className="payment-fields"><label>Cash received</label><input type="number" min="0" step="0.01" value={cashReceived} onChange={e => setCashReceived(e.target.value)} placeholder="Enter amount" /><div className="tenders">{['Exact','100','500','1000'].map(v => <button key={v} type="button" onClick={() => setCashReceived(v === 'Exact' ? String(total) : v)}>{v}</button>)}</div>{cashReceived && Number(cashReceived) >= total && <small>Change: {money(Number(cashReceived) - total)}</small>}</div>}
-      {payment === 'M-Pesa' && <div className="payment-fields"><label>M-Pesa phone number</label><input inputMode="tel" value={mpesaPhone} onChange={e => setMpesaPhone(e.target.value.replace(/[^\d]/g,''))} placeholder="2547XXXXXXXX" /></div>}
+      {payment === 'M-Pesa' && <div className="payment-fields"><label>M-Pesa phone number</label><input inputMode="tel" value={mpesaPhone} onChange={e => setMpesaPhone(e.target.value.replace(/[^\d]/g,''))} placeholder="2547XXXXXXXX" /><small>STK Push payment goes to Buy Goods till 6475866.</small></div>}
       {payment === 'Card' && <div className="payment-fields"><label>Card authorization reference</label><input value={cardReference} onChange={e => setCardReference(e.target.value)} placeholder="Enter terminal approval code" /></div>}
-      {payment === 'Split' && <div className="payment-fields split-fields"><label>Split payment</label><div><input aria-label="Cash portion" type="number" min="0" step="0.01" value={splitCash} onChange={e => setSplitCash(e.target.value)} placeholder="Cash amount" /><input aria-label="Other portion" type="number" min="0" step="0.01" value={splitOther} onChange={e => setSplitOther(e.target.value)} placeholder="Other amount" /></div><select value={splitMethod} onChange={e => setSplitMethod(e.target.value)}><option>M-Pesa</option><option>Card</option></select><input value={cardReference} onChange={e => setCardReference(e.target.value)} placeholder="Other tender reference" /><small>Amounts must total {money(total)}. Payments are recorded manually; no payment provider is connected.</small></div>}
-      {(payment === 'Card' || payment === 'M-Pesa') && <p className="payment-note">This records an externally completed payment. No payment provider is connected.</p>}
+      {payment === 'Split' && <div className="payment-fields split-fields"><label>Split payment</label><div><input aria-label="Cash portion" type="number" min="0" step="0.01" value={splitCash} onChange={e => setSplitCash(e.target.value)} placeholder="Cash amount" /><input aria-label="Other portion" type="number" min="0" step="0.01" value={splitOther} onChange={e => setSplitOther(e.target.value)} placeholder="Other amount" /></div><select value={splitMethod} onChange={e => setSplitMethod(e.target.value)}><option>M-Pesa</option><option>Card</option></select>{splitMethod === 'M-Pesa' && <input inputMode="tel" value={mpesaPhone} onChange={e => setMpesaPhone(e.target.value.replace(/[^\d]/g,''))} placeholder="M-Pesa phone 2547XXXXXXXX" />}<input value={cardReference} onChange={e => setCardReference(e.target.value)} placeholder={splitMethod === 'Card' ? 'Card authorization reference' : 'Optional split reference'} /><small>Amounts must total {money(total)}. M-Pesa split prompts route to Buy Goods till 6475866; card portions remain manual.</small></div>}
+      {payment === 'Card' && <p className="payment-note">This records an externally completed card payment. No card terminal is connected.</p>}
       <button className="complete" disabled={savingSale} onClick={completeSale}>{savingSale ? 'Saving sale…' : `Complete ${payment} payment`}</button></div></div>}
 
     {modal && <div className="modal-backdrop"><div className={`modal edit-modal${modal.type === 'settings' ? ' settings-modal' : ''}`}><button className="modal-close" onClick={() => setModal(null)}>×</button>
@@ -2990,7 +3026,7 @@ function App() {
               </form>
             )}
             {subscriptionMessage && <p className={projectSubscription.status === 'pending' ? 'subscription-pending' : 'subscription-message'} role="status">{subscriptionMessage}</p>}
-            <p className="subscription-fallback"><span>Or pay manually to</span><strong>0116311775</strong><small>Send KSh 100 with your business name as the reference, then contact the Tajiri administrator for activation.</small></p>
+            <p className="subscription-fallback"><span>Or pay manually to Buy Goods till</span><strong>6475866</strong><small>Send KSh 100 with your business name as the reference, then contact the Tajiri administrator for activation.</small></p>
           </section>
         )}
         {(settingsTab === 'admin' || settingsTab === 'services') && !settingsAdminUnlocked && <form className="settings-unlock" onSubmit={unlockSettingsAdmin}>
@@ -3062,7 +3098,7 @@ function App() {
                 updatePosSetting('quickDiscounts', next)
               }} /></label>)}</div>
               <div className="tender-settings">{[...posSettings.enabledTenders, ...tenderTypes.filter(method => !posSettings.enabledTenders.includes(method))].map((method, index) => <div className="tender-setting" key={method}><Setting label={`Enable ${method}`} checked={posSettings.enabledTenders.includes(method)} onClick={() => toggleTender(method)} /><div><button type="button" aria-label={`Move ${method} up`} disabled={!posSettings.enabledTenders.includes(method) || index === 0} onClick={() => moveTender(method, -1)}>↑</button><button type="button" aria-label={`Move ${method} down`} disabled={!posSettings.enabledTenders.includes(method) || index >= posSettings.enabledTenders.length - 1} onClick={() => moveTender(method, 1)}>↓</button></div></div>)}</div>
-              <p className="settings-help">M-Pesa and card entries are manual records only; no payment provider or terminal is connected.</p>
+              <p className="settings-help">M-Pesa payments use an online STK prompt routed to Buy Goods till 6475866. Card entries remain manual until a card terminal is connected.</p>
             </section>
             <button type="submit" className="complete">Save manager settings</button>
           </form>
@@ -3070,7 +3106,7 @@ function App() {
         {settingsTab === 'services' && settingsAdminUnlocked && <section className="settings-section settings-integrations">
           <h3>Connections & hardware</h3>
           <div className="integration-status"><strong>KRA eTIMS</strong><span>Not connected</span><p>No eTIMS service or credential storage is configured. Do not enter production API keys into this browser-only app.</p></div>
-          <div className="integration-status"><strong>M-Pesa STK / Paybill and card terminal</strong><span>Manual recording only</span><p>Payments are not initiated or verified by a provider.</p></div>
+          <div className="integration-status"><strong>M-Pesa STK and card terminal</strong><span>STK online · Card manual</span><p>M-Pesa STK prompts route to Buy Goods till 6475866 and require Daraja confirmation. Card terminals are not connected.</p></div>
           <div className="integration-status"><strong>Receipt printer, cash drawer, and scale</strong><span>Browser print only</span><p>No device bridge is installed. Printer selection, auto-cut, and scale capture are unavailable.</p></div>
           <div className="integration-status"><strong>Offline sync, shifts, and Z-report</strong><span>Not configured</span><p>Held tickets are stored in this browser; server sync and cash drawer reconciliation are not implemented.</p></div>
           <div className="integration-status"><strong>Role permissions</strong><span>Local PIN gate</span><p>Manager PIN approval here is client-side only and is not a production security boundary.</p></div>

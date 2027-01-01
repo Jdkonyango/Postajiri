@@ -44,6 +44,44 @@ export async function startProSubscription(projectId, phone) {
   return data
 }
 
+export async function startMpesaPayment({
+  projectId,
+  branchId,
+  phone,
+  amount,
+  saleId,
+  purpose = 'sale',
+}) {
+  if (shouldUseLocalApi()) {
+    throw new Error('M-Pesa STK Push requires Supabase configuration')
+  }
+  const { data, error } = await client().functions.invoke('pro-subscription', {
+    body: {
+      projectId,
+      branchId,
+      phone,
+      amount,
+      saleId,
+      purpose,
+    },
+  })
+  if (error) throw error
+  return data
+}
+
+export async function getMpesaPayment(projectId, branchId, checkoutRequestId) {
+  if (shouldUseLocalApi()) return null
+  const { data, error } = await client()
+    .from('mpesa_transactions')
+    .select('*')
+    .eq('project_id', projectId)
+    .eq('checkout_request_id', checkoutRequestId)
+    .maybeSingle()
+  if (error) throw error
+  if (branchId && data?.branch_id && data.branch_id !== branchId) return null
+  return data
+}
+
 export async function getPlatformAdminStatus() {
   if (shouldUseLocalApi()) return false
   const { data, error } = await client().rpc('is_platform_admin')

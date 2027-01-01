@@ -91,41 +91,87 @@ Deno.serve(async req => {
         const receipt = valueFor('MpesaReceiptNumber')
         const amount = Number(valueFor('Amount') || 0)
         const callbackPhone = normalizedPhone(valueFor('PhoneNumber'))
-        const subscription = await admin
-          .from('project_subscriptions')
-          .select('project_id,status,mpesa_receipt')
+        const transaction = await admin
+          .from('mpesa_transactions')
+          .select('project_id,branch_id,sale_id,purpose,amount,status')
           .eq('checkout_request_id', String(checkoutRequestId))
           .maybeSingle()
-        if (subscription.error) throw subscription.error
-        if (!subscription.data) return response({ message: 'Subscription checkout was not found' }, 404)
-        if (!receipt || amount !== 100 || !callbackPhone) {
-          return response({ message: 'Daraja callback did not contain a valid KSh 100 payment' }, 400)
+        if (transaction.error) throw transaction.error
+        if (!transaction.data) {
+          return response({ message: 'M-Pesa transaction was not found' }, 404)
         }
-        if (subscription.data.status === 'active' && subscription.data.mpesa_receipt === String(receipt)) {
-          return response({ status: 'received', duplicate: true })
+        if (!receipt || amount !== Number(transaction.data.amount) || !callbackPhone) {
+          await admin
+            .from('mpesa_transactions')
+            .update({
+              status: 'failed',
+              result_code: callback?.ResultCode,
+              result_description: 'Daraja callback did not contain the expected payment',
+              updated_at: new Date().toISOString(),
+            })
+            .eq('checkout_request_id', String(checkoutRequestId))
+          return response({ message: 'Daraja callback did not contain a valid payment' }, 400)
         }
-
-        const startsAt = new Date()
-        const expiresAt = new Date(startsAt)
-        expiresAt.setUTCMonth(expiresAt.getUTCMonth() + 1)
-        const { error } = await admin
-          .from('project_subscriptions')
+        await admin
+          .from('mpesa_transactions')
           .update({
-            plan: 'pro',
-            status: 'active',
-            monthly_price: 100,
-            starts_at: startsAt.toISOString(),
-            expires_at: expiresAt.toISOString(),
-            mpesa_receipt: receipt ? String(receipt) : null,
+            status: 'successful',
+            mpesa_receipt: String(receipt),
+            result_code: callback?.ResultCode,
+            result_description: 'Payment successful',
             updated_at: new Date().toISOString(),
           })
-          .eq('project_id', subscription.data.project_id)
-        if (error) throw error
-      } else {
-        await admin
-          .from('project_subscriptions')
-          .update({ status: 'inactive', updated_at: new Date().toISOString() })
           .eq('checkout_request_id', String(checkoutRequestId))
+        if (transaction.data.purpose === 'subscription') {
+          const subscription = await admin
+            .from('project_subscriptions')
+            .select('project_id,status,mpesa_receipt')
+            .eq('checkout_request_id', String(checkoutRequestId))
+            .maybeSingle()
+          if (subscription.error) throw subscription.error
+          if (!subscription.data) return response({ message: 'Subscription checkout was not found' }, 404)
+          if (subscription.data.status === 'active' && subscription.data.mpesa_receipt === String(receipt)) {
+            return response({ status: 'received', duplicate: true })
+          }
+
+          const startsAt = new Date()
+          const expiresAt = new Date(startsAt)
+          expiresAt.setUTCMonth(expiresAt.getUTCMonth() + 1)
+          const { error } = await admin
+            .from('project_subscriptions')
+            .update({
+              plan: 'pro',
+              status: 'active',
+              monthly_price: 100,
+              starts_at: startsAt.toISOString(),
+              expires_at: expiresAt.toISOString(),
+              mpesa_receipt: receipt ? String(receipt) : null,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('project_id', subscription.data.project_id)
+          if (error) throw error
+        }
+      } else {
+        const transaction = await admin
+          .from('mpesa_transactions')
+          .select('purpose')
+          .eq('checkout_request_id', String(checkoutRequestId))
+          .maybeSingle()
+        await admin
+          .from('mpesa_transactions')
+          .update({
+            status: 'failed',
+            result_code: callback?.ResultCode,
+            result_description: callback?.ResultDesc || 'Payment failed',
+            updated_at: new Date().toISOString(),
+          })
+          .eq('checkout_request_id', String(checkoutRequestId))
+        if (transaction.data?.purpose === 'subscription') {
+          await admin
+            .from('project_subscriptions')
+            .update({ status: 'inactive', updated_at: new Date().toISOString() })
+            .eq('checkout_request_id', String(checkoutRequestId))
+        }
       }
       return response({ status: 'received' })
     } catch (error) {
@@ -144,7 +190,14 @@ Deno.serve(async req => {
   const { data: authData, error: authError } = await authenticated.auth.getUser()
   if (authError || !authData.user) return response({ message: 'A valid sign-in is required' }, 401)
 
-  let body: { projectId?: unknown; phone?: unknown }
+  let body: {
+    projectId?: unknown
+    branchId?: unknown
+    phone?: unknown
+    purpose?: unknown
+    amount?: unknown
+    saleId?: unknown
+  }
   try {
     body = await req.json()
   } catch {
@@ -152,9 +205,21 @@ Deno.serve(async req => {
   }
 
   const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : ''
+  const branchId = typeof body.branchId === 'string' ? body.branchId.trim() : ''
   const phone = normalizedPhone(body.phone)
+  const purpose = body.purpose === 'sale' ? 'sale' : 'subscription'
+  const amount = purpose === 'subscription'
+    ? 100
+    : Number(body.amount)
+  const saleId = typeof body.saleId === 'string' ? body.saleId.trim() : ''
   if (!projectId) return response({ message: 'A project is required' }, 400)
   if (!phone) return response({ message: 'Enter a valid Kenyan phone number' }, 400)
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return response({ message: 'A valid payment amount is required' }, 400)
+  }
+  if (purpose === 'sale' && (!branchId || !saleId)) {
+    return response({ message: 'Sale branch and sale ID are required' }, 400)
+  }
 
   const { data: membership, error: membershipError } = await admin
     .from('project_members')
@@ -163,19 +228,22 @@ Deno.serve(async req => {
     .eq('user_id', authData.user.id)
     .maybeSingle()
   if (membershipError) return response({ message: membershipError.message }, 500)
-  if (membership?.role !== 'owner') return response({ message: 'Only the project owner can start a subscription' }, 403)
+  if (purpose === 'subscription' && membership?.role !== 'owner') {
+    return response({ message: 'Only the project owner can start a subscription' }, 403)
+  }
+  if (purpose === 'sale' && !membership) {
+    return response({ message: 'You are not a member of this project' }, 403)
+  }
 
   const consumerKey = Deno.env.get('MPESA_CONSUMER_KEY')
   const consumerSecret = Deno.env.get('MPESA_CONSUMER_SECRET')
   const passkey = Deno.env.get('MPESA_PASSKEY')
-  const shortcode = Deno.env.get('MPESA_SHORTCODE')
+  const shortcode = Deno.env.get('MPESA_SHORTCODE')?.trim() || '8691573'
   const callbackUrl = Deno.env.get('MPESA_CALLBACK_URL')
     || `${url}/functions/v1/pro-subscription`
   const environment = Deno.env.get('MPESA_ENVIRONMENT') === 'production' ? 'production' : 'sandbox'
-  const transactionType = Deno.env.get('MPESA_TRANSACTION_TYPE') === 'CustomerBuyGoodsOnline'
-    ? 'CustomerBuyGoodsOnline'
-    : 'CustomerPayBillOnline'
-  const partyB = Deno.env.get('MPESA_PARTY_B')?.trim() || shortcode
+  const transactionType = 'CustomerBuyGoodsOnline'
+  const partyB = Deno.env.get('MPESA_PARTY_B')?.trim() || '6475866'
   const accountReference = Deno.env.get('MPESA_ACCOUNT_REFERENCE')?.trim()
     || projectId.slice(0, 12).replace(/[^A-Za-z0-9]/g, '') || 'TajiriPOS'
   if (!consumerKey || !consumerSecret || !passkey || !shortcode || !callbackUrl) {
@@ -217,7 +285,7 @@ Deno.serve(async req => {
       Password: password,
       Timestamp: timestampText,
       TransactionType: transactionType,
-      Amount: 100,
+      Amount: amount,
       PartyA: phone,
       PartyB: partyB,
       PhoneNumber: phone,
@@ -234,17 +302,34 @@ Deno.serve(async req => {
     return response({ message: stkBody.errorMessage || 'M-Pesa did not return a checkout request' }, 502)
   }
 
-  const { error: subscriptionError } = await admin
-    .from('project_subscriptions')
+  if (purpose === 'subscription') {
+    const { error: subscriptionError } = await admin
+      .from('project_subscriptions')
+      .upsert({
+        project_id: projectId,
+        plan: 'pro',
+        status: 'pending',
+        monthly_price: 100,
+        checkout_request_id: String(stkBody.CheckoutRequestID),
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'project_id' })
+    if (subscriptionError) return response({ message: subscriptionError.message }, 500)
+  }
+
+  const { error: transactionError } = await admin
+    .from('mpesa_transactions')
     .upsert({
       project_id: projectId,
-      plan: 'pro',
-      status: 'pending',
-      monthly_price: 100,
+      branch_id: purpose === 'sale' ? branchId : null,
+      sale_id: purpose === 'sale' ? saleId : null,
+      purpose,
       checkout_request_id: String(stkBody.CheckoutRequestID),
+      phone,
+      amount,
+      status: 'pending',
       updated_at: new Date().toISOString(),
-    }, { onConflict: 'project_id' })
-  if (subscriptionError) return response({ message: subscriptionError.message }, 500)
+    }, { onConflict: 'checkout_request_id' })
+  if (transactionError) return response({ message: transactionError.message }, 500)
 
   return response({
     status: 'pending',

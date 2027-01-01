@@ -73,7 +73,7 @@ The app supports a read-only Supabase platform administrator. Apply [`supabase/m
 
 The KSh 100 monthly plan gates inventory, employee accounts, branches, M-Pesa checkout, and customer credit. Apply [`supabase/migrations/20270101_pro_subscriptions.sql`](./supabase/migrations/20270101_pro_subscriptions.sql). Deploy [`supabase/functions/pro-subscription/index.ts`](./supabase/functions/pro-subscription/index.ts) and set these Supabase Edge Function secrets: `MPESA_CONSUMER_KEY`, `MPESA_CONSUMER_SECRET`, `MPESA_PASSKEY`, `MPESA_SHORTCODE`, `MPESA_CALLBACK_URL`, and `MPESA_ENVIRONMENT` (`sandbox` or `production`).
 
-The STK prompt is then initiated from **Settings → Tajiri Pro**. Daraja callbacks activate one month of Pro for the matched checkout. Manual payers send KSh 100 to `0116311775`; their M-Pesa receipt must be verified before the platform administrator activates their subscription. Never place Daraja secrets in `.env.local`, Vercel, the repository, or browser code.
+The STK prompt is then initiated from **Settings → Tajiri Pro**. Daraja callbacks activate one month of Pro for the matched checkout. Manual payers send KSh 100 to Buy Goods till `6475866`; their M-Pesa receipt must be verified before the platform administrator activates their subscription. Never place Daraja secrets in `.env.local`, Vercel, the repository, or browser code.
 
 For short code `8691573`, set these Supabase Edge Function secrets without placing them in the repository:
 
@@ -83,8 +83,8 @@ For short code `8691573`, set these Supabase Edge Function secrets without placi
 - `MPESA_SHORTCODE=8691573`
 - `MPESA_CALLBACK_URL=https://qweoxyxjjhrldejlnswm.supabase.co/functions/v1/pro-subscription`
 - `MPESA_ENVIRONMENT=production`
-- `MPESA_TRANSACTION_TYPE=CustomerPayBillOnline` for a Paybill, or `CustomerBuyGoodsOnline` for Buy Goods
-- `MPESA_PARTY_B=8691573` for Paybill, or the actual linked till/store number for Buy Goods
+- `MPESA_TRANSACTION_TYPE=CustomerBuyGoodsOnline`
+- `MPESA_PARTY_B=6475866`
 - `MPESA_ACCOUNT_REFERENCE=TajiriPOS`
 
 Safaricom requires the live passkey and credentials for the configured app to match the production short code. Sandbox passkeys and credentials must not be used with production STK Push.
