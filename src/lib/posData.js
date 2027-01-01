@@ -1,5 +1,8 @@
 import { getSupabaseClient, isSupabaseConfigured } from './supabase'
 
+const randomId = () => globalThis.crypto?.randomUUID?.()
+  || `${Date.now()}-${Math.random().toString(36).slice(2)}`
+
 const client = () => getSupabaseClient()
 const shouldUseLocalApi = () => !isSupabaseConfigured()
 
@@ -357,6 +360,65 @@ export async function createExpense(projectId, branchId, expense) {
     p_category: expense.category,
     p_amount: expense.amount,
     p_expense_date: expense.expense_date,
+  }))
+}
+
+export async function listCustomers(projectId) {
+  if (shouldUseLocalApi()) {
+    const saved = JSON.parse(localStorage.getItem(`tajiri-customers:${projectId}`) || '[]')
+    return Array.isArray(saved) ? saved : []
+  }
+  const { data, error } = await client().from('customers')
+    .select('*').eq('project_id', projectId).order('name')
+  if (error) throw error
+  return data
+}
+
+export async function saveCustomer(projectId, customer) {
+  if (shouldUseLocalApi()) {
+    const key = `tajiri-customers:${projectId}`
+    const saved = JSON.parse(localStorage.getItem(key) || '[]')
+    const next = customer.id
+      ? saved.map(item => item.id === customer.id ? { ...item, ...customer } : item)
+      : [{ ...customer, id: `customer-${randomId()}`, created_at: new Date().toISOString() }, ...saved]
+    localStorage.setItem(key, JSON.stringify(next))
+    return customer.id ? next.find(item => item.id === customer.id) : next[0]
+  }
+  return unwrap(await client().rpc('save_customer', {
+    p_project_id: projectId,
+    p_customer: customer,
+  }))
+}
+
+export async function openRegisterShift(projectId, branchId, deviceId, openingFloat) {
+  if (shouldUseLocalApi()) {
+    const shift = { id: `shift-${randomId()}`, project_id: projectId, branch_id: branchId, device_id: deviceId, opening_float: openingFloat, status: 'open', opened_at: new Date().toISOString() }
+    localStorage.setItem(`tajiri-open-shift:${branchId}`, JSON.stringify(shift))
+    return shift
+  }
+  return unwrap(await client().rpc('open_register_shift', {
+    p_project_id: projectId,
+    p_branch_id: branchId,
+    p_device_id: deviceId,
+    p_opening_float: openingFloat,
+  }))
+}
+
+export async function processPosReturn(projectId, branchId, saleId, type, reason, amount) {
+  if (shouldUseLocalApi()) {
+    const record = { id: `return-${randomId()}`, project_id: projectId, branch_id: branchId, original_sale_id: saleId, type, reason, amount, status: 'completed', created_at: new Date().toISOString() }
+    const key = `tajiri-returns:${projectId}:${branchId}`
+    const saved = JSON.parse(localStorage.getItem(key) || '[]')
+    localStorage.setItem(key, JSON.stringify([record, ...saved]))
+    return record
+  }
+  return unwrap(await client().rpc('process_pos_return', {
+    p_project_id: projectId,
+    p_branch_id: branchId,
+    p_sale_id: saleId,
+    p_type: type,
+    p_reason: reason,
+    p_amount: amount,
   }))
 }
 

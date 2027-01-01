@@ -11,6 +11,10 @@ import {
 } from './lib/employeeAccounts'
 import {
   completeSale as completeSaleInCloud,
+  listCustomers,
+  openRegisterShift,
+  processPosReturn,
+  saveCustomer,
   createWorkspace,
   deleteBranchProduct,
   ensureInitialWorkspace,
@@ -281,6 +285,7 @@ function App() {
   const [subscriptionMessage, setSubscriptionMessage] = useState('')
   const [catalogProducts, setCatalogProducts] = useState([])
   const [catalogLoading, setCatalogLoading] = useState(false)
+  const [customers, setCustomers] = useState([])
   const [activeWorkspace, setActiveWorkspace] = useState(() => {
     const stored = readStoredValue(localStorage, 'tajiri-active-workspace', {})
     return {
@@ -320,6 +325,7 @@ function App() {
   const [projectSalesLoading, setProjectSalesLoading] = useState(false)
   const [currentOrderNumber, setCurrentOrderNumber] = useState(() => Number(localStorage.getItem('tajiri-next-order-number') || 1048))
   const [savingSale, setSavingSale] = useState(false)
+  const [activeShift, setActiveShift] = useState(() => readStoredValue(localStorage, 'tajiri-active-shift', null))
   const [apiOnline, setApiOnline] = useState(false)
   const [currentTime, setCurrentTime] = useState(() => new Date())
   const [discount, setDiscount] = useState(0)
@@ -1333,6 +1339,17 @@ function App() {
   }, [authReady, session])
 
   useEffect(() => {
+    if (!workspaceReady || !activeWorkspace.projectId) return
+    let active = true
+    listCustomers(activeWorkspace.projectId)
+      .then(data => {
+        if (active) setCustomers(data)
+      })
+      .catch(error => notify(error instanceof Error ? `Customers unavailable: ${error.message}` : 'Customers unavailable'))
+    return () => { active = false }
+  }, [workspaceReady, activeWorkspace.projectId])
+
+  useEffect(() => {
     if (!workspaceReady || !activeWorkspace.projectId || !isSupabaseConfigured()) return
     let active = true
     getProjectSubscription(activeWorkspace.projectId)
@@ -2127,6 +2144,76 @@ function App() {
     setModal(null); notify('Product deactivated')
   }
 
+  const processReturn = async event => {
+    event.preventDefault()
+    const data = new FormData(event.currentTarget)
+    const amount = Number(data.get('amount'))
+    const reason = String(data.get('reason') || '').trim()
+    const type = String(data.get('type') || 'refund')
+    if (!reason) return notify('A return reason is required')
+    if (!Number.isFinite(amount) || amount < 0) return notify('Enter a valid return amount')
+    try {
+      await processPosReturn(
+        activeWorkspace.projectId,
+        activeWorkspace.branchId,
+        modal.sale.id,
+        type,
+        reason,
+        amount,
+      )
+      setModal(null)
+      notify(`${type === 'void' ? 'Void' : type === 'exchange' ? 'Exchange' : 'Refund'} recorded`)
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Return could not be recorded')
+    }
+  }
+
+  const openShift = async event => {
+    event.preventDefault()
+    const openingFloat = Number(new FormData(event.currentTarget).get('openingFloat'))
+    if (!Number.isFinite(openingFloat) || openingFloat < 0) return notify('Enter a valid opening float')
+    try {
+      const shift = await openRegisterShift(
+        activeWorkspace.projectId,
+        activeWorkspace.branchId,
+        session.device_id || 'POS-01',
+        openingFloat,
+      )
+      setActiveShift(shift)
+      localStorage.setItem('tajiri-active-shift', JSON.stringify(shift))
+      setModal(null)
+      notify('Register shift opened')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Shift could not be opened')
+    }
+  }
+
+  const saveCustomerProfile = async event => {
+    event.preventDefault()
+    const data = new FormData(event.currentTarget)
+    const customer = {
+      id: modal?.customer?.id,
+      name: String(data.get('name') || '').trim(),
+      phone: normalizeKenyanPhone(data.get('phone')) || String(data.get('phone') || '').trim(),
+      email: String(data.get('email') || '').trim().toLowerCase(),
+      tier: String(data.get('tier') || 'Retail'),
+      credit_limit: Number(data.get('creditLimit') || 0),
+      tags: String(data.get('tags') || '').split(',').map(tag => tag.trim()).filter(Boolean),
+    }
+    if (!customer.name) return notify('Customer name is required')
+    if (!Number.isFinite(customer.credit_limit) || customer.credit_limit < 0) return notify('Credit limit must be non-negative')
+    try {
+      const saved = await saveCustomer(activeWorkspace.projectId, customer)
+      setCustomers(current => customer.id
+        ? current.map(item => item.id === customer.id ? saved : item)
+        : [saved, ...current])
+      setModal(null)
+      notify(customer.id ? 'Customer updated' : 'Customer created')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Customer could not be saved')
+    }
+  }
+
   const saveEmployee = async event => {
     event.preventDefault()
     if (!isPro) {
@@ -2478,10 +2565,6 @@ function App() {
     </div>
   )
 
-  const tables = {
-    customers: [['Amina Hassan','0712 345 678','KSh 4,500 credit','Gold'],['Peter Kamau','0701 234 567','No balance','Silver'],['Grace Njeri','0798 111 222','KSh 1,200 credit','Gold']],
-  }
-
   const renderTableView = (title, subtitle, rows) => (
     <section className="page-view"><div className="page-head"><div><small>MANAGEMENT</small><h1>{title}</h1><p>{subtitle}</p></div>{title === 'Products' && <button className="primary" onClick={() => requestManagerApproval({ type: 'product', product: null })}>＋ Add product</button>}{title === 'Employees' && canManageEmployees && <button className="primary" disabled={!isSupabaseConfigured() || !workspaceReady || employeeSaving} onClick={() => { setEmployeesError(''); setModal({ type: 'employee' }) }}>＋ Add employee</button>}</div>
       {title === 'Employees' && (employeesError || (!isSupabaseConfigured() ? 'Connect Supabase to create and manage employee sign-in accounts.' : '')) && <p className="employee-error">{employeesError || 'Connect Supabase to create and manage employee sign-in accounts.'}</p>}
@@ -2650,7 +2733,13 @@ function App() {
     if (view === 'products') return renderTableView('Products','Manage catalog, pricing and stock',[])
     if (view === 'inventory') return renderInventory()
     if (view === 'finance') return renderFinance()
-    if (view === 'customers') return renderTableView('Customers','Profiles, credit and purchase history',tables.customers)
+    if (view === 'customers') return <section className="page-view">
+      <div className="page-head"><div><small>CUSTOMER RELATIONS</small><h1>Customers</h1><p>Profiles, tiering, loyalty, and credit limits</p></div><button className="primary" onClick={() => setModal({ type: 'customer-profile' })}>＋ Add customer</button></div>
+      {customers.length ? <div className="data-table">
+        <div className="table-row table-title"><span>Name</span><span>Phone</span><span>Tier</span><span>Credit limit</span><span>Balance</span></div>
+        {customers.map(customer => <button type="button" className="table-row" key={customer.id} onClick={() => setModal({ type: 'customer-profile', customer })}><strong>{customer.name}</strong><span>{customer.phone || '—'}</span><span>{customer.tier || 'Retail'}</span><span>{money(customer.credit_limit || 0)}</span><strong>{money(customer.credit_balance || 0)}</strong></button>)}
+      </div> : <div className="empty-state"><strong>No customers yet</strong><span>Add a customer profile to start tracking credit and loyalty.</span></div>}
+    </section>
     if (view === 'employees') return canManageEmployees
       ? renderTableView('Employees','Create and manage manager and cashier sign-in accounts',[])
       : renderDashboard()
@@ -2811,7 +2900,7 @@ function App() {
         </div>
       </div>
     </aside>
-    <main className="main"><header className="topbar"><div><small>{activeBusinessName.toUpperCase()}</small><h1>{view === 'sales' ? (posSettings.sellingMode === 'restaurant' ? 'New Ticket' : 'New Sale') : nav.find(n => n[0] === view)?.[2] || 'Dashboard'}</h1></div><div className="top-actions"><div className="workspace-switcher"><select aria-label="Active project" value={activeWorkspace.projectId} disabled={!isPlatformAdmin && !['owner', 'manager', 'admin'].includes(String(session.role).toLowerCase())} onChange={event => {
+    <main className="main"><header className="topbar"><div><small>{activeBusinessName.toUpperCase()}</small><h1>{view === 'sales' ? (posSettings.sellingMode === 'restaurant' ? 'New Ticket' : 'New Sale') : nav.find(n => n[0] === view)?.[2] || 'Dashboard'}</h1></div><div className="top-actions"><button className="hold" type="button" onClick={() => setModal({ type: 'shift-open' })}>{activeShift ? 'Shift open' : 'Open shift'}</button><div className="workspace-switcher"><select aria-label="Active project" value={activeWorkspace.projectId} disabled={!isPlatformAdmin && !['owner', 'manager', 'admin'].includes(String(session.role).toLowerCase())} onChange={event => {
       const project = workspaces.find(item => item.id === event.target.value)
       if (project?.branches[0]) switchWorkspace(project.id, project.branches[0].id)
     }}>{workspaces.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select><select aria-label="Active branch" value={activeWorkspace.branchId} disabled={!isPlatformAdmin && !['owner', 'manager', 'admin'].includes(String(session.role).toLowerCase())} onChange={event => switchWorkspace(activeWorkspace.projectId, event.target.value)}>{(activeProject?.branches || []).map(branch => <option key={branch.id} value={branch.id}>{branch.name} · {branch.station_code}</option>)}</select></div><button className="hold" onClick={holdOrder}>Ⅱ Hold <kbd>F9</kbd></button><button className={`sync ${apiOnline ? '' : 'offline'}`} onClick={() => queuedSales.length && setView('orders')} title={queuedSales.length ? 'View offline sales' : 'Connection status'}>● {queuedSales.length ? `${queuedSales.length} pending` : apiOnline ? 'Synced' : 'Offline'}</button><button className="settings-button" title="Settings" onClick={openSettings}>⚙ <span>Settings</span></button><button className="bell" title="Lock register" onClick={() => { logEvent('auth.pin_lock', { status: 'locked' }); lockScreen('Register locked') }}>♢</button></div></header>{renderView()}</main>
@@ -2842,11 +2931,14 @@ function App() {
       <button className="complete" disabled={savingSale} onClick={completeSale}>{savingSale ? 'Saving sale…' : `Complete ${payment} payment`}</button></div></div>}
 
     {modal && <div className="modal-backdrop"><div className={`modal edit-modal${modal.type === 'settings' ? ' settings-modal' : ''}`}><button className="modal-close" onClick={() => setModal(null)}>×</button>
-      {modal.type === 'receipt' && <div className="receipt-screen"><small>PAYMENT COMPLETE</small><h2>Sale receipt</h2><div className="receipt-print"><header><strong>{businessName}</strong><span>POS-01 • Tax invoice</span></header><div className="receipt-meta"><span>Receipt: #{modal.sale.number}</span><span>{new Date(modal.sale.created_at).toLocaleString('en-KE')}</span><span>Customer: {modal.sale.customer}</span><span>Payment: {modal.sale.payment}</span></div><div className="receipt-lines">{modal.sale.items.map((item, index) => <div key={`${item.product_id}-${index}`}><span>{item.name} × {item.quantity}</span><strong>{money(item.subtotal)}</strong></div>)}</div><div className="receipt-totals"><div><span>Subtotal</span><strong>{money(modal.sale.subtotal)}</strong></div><div><span>Discount</span><strong>- {money(modal.sale.discount)}</strong></div><div><span>VAT</span><strong>{money(modal.sale.vat)}</strong></div><div className="receipt-total"><span>Total paid</span><strong>{money(modal.sale.total)}</strong></div>{modal.sale.change > 0 && <div><span>Change</span><strong>{money(modal.sale.change)}</strong></div>}</div><footer>Thank you for shopping with us.</footer></div><div className="receipt-actions"><button type="button" className="complete" onClick={() => window.print()}>Print receipt</button><button type="button" onClick={() => setModal(null)}>Done</button></div></div>}
+      {modal.type === 'receipt' && <div className="receipt-screen"><small>PAYMENT COMPLETE</small><h2>Sale receipt</h2><div className="receipt-print"><header><strong>{businessName}</strong><span>POS-01 • Tax invoice</span></header><div className="receipt-meta"><span>Receipt: #{modal.sale.number}</span><span>{new Date(modal.sale.created_at).toLocaleString('en-KE')}</span><span>Customer: {modal.sale.customer}</span><span>Payment: {modal.sale.payment}</span></div><div className="receipt-lines">{modal.sale.items.map((item, index) => <div key={`${item.product_id}-${index}`}><span>{item.name} × {item.quantity}</span><strong>{money(item.subtotal)}</strong></div>)}</div><div className="receipt-totals"><div><span>Subtotal</span><strong>{money(modal.sale.subtotal)}</strong></div><div><span>Discount</span><strong>- {money(modal.sale.discount)}</strong></div><div><span>VAT</span><strong>{money(modal.sale.vat)}</strong></div><div className="receipt-total"><span>Total paid</span><strong>{money(modal.sale.total)}</strong></div>{modal.sale.change > 0 && <div><span>Change</span><strong>{money(modal.sale.change)}</strong></div>}</div><footer>Thank you for shopping with us.</footer></div><div className="receipt-actions"><button type="button" onClick={() => setModal({ type: 'return', sale: modal.sale })}>Void / refund</button><button type="button" className="complete" onClick={() => window.print()}>Print receipt</button><button type="button" onClick={() => setModal(null)}>Done</button></div></div>}
+      {modal.type === 'return' && <><small>VOID / RETURN</small><h2>Record sale return</h2><form onSubmit={processReturn}><div className="form-grid"><label>Action<select name="type" defaultValue="refund"><option value="refund">Refund</option><option value="exchange">Exchange</option><option value="void">Void</option></select></label><label>Amount (KSh)<input name="amount" type="number" min="0" step="0.01" defaultValue={modal.sale?.total || 0} required /></label><label>Reason<input name="reason" maxLength="240" placeholder="Required reason code or explanation" required /></label></div><p className="settings-help">Manager authorization is required for completed-sale returns. This records the return and audit event; item restocking may require an inventory adjustment.</p><div className="form-actions"><button type="button" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="danger-btn">Record return</button></div></form></>}
       {modal.type === 'manager-approval' && <><small>MANAGER APPROVAL</small><h2>Catalog change approval</h2><form className="settings-unlock" onSubmit={approveManagerAction}><p>A manager PIN is required to edit products, adjust stock, or link shared catalog items.</p><label>Manager PIN<input type="password" inputMode="numeric" autoComplete="one-time-code" maxLength="6" value={overridePin} onChange={event => setOverridePin(event.target.value.replace(/\D/g, ''))} /></label>{settingsError && <p className="auth-error">{settingsError}</p>}<button type="submit" className="complete">Approve change</button><small>Local PIN gate only; production approvals must be enforced by the server.</small></form></>}
       {modal.type === 'product' && <><small>{modal.product ? 'EDIT PRODUCT' : 'NEW PRODUCT'}</small><h2>{modal.product ? 'Edit product' : 'Add product'}</h2><form onSubmit={saveProduct}><div className="form-grid"><label>Product name<input name="name" defaultValue={modal.product?.name || ''} required /></label><label>Category<select name="category" defaultValue={modal.product?.category || 'Groceries'}><option>Groceries</option><option>Beverages</option><option>Snacks</option><option>Personal care</option><option>Custom items</option></select></label><label>Buying price<input name="cost" type="number" defaultValue={modal.product?.cost || 0} /></label><label>Selling price<input name="price" type="number" defaultValue={modal.product?.price || 0} required /></label><label>Tax rate (%)<input name="taxRate" type="number" min="0" max="100" step="0.1" placeholder={`Project default (${vatRate}%)`} defaultValue={modal.product?.taxRate ?? ''} /></label><label>Stock quantity<input name="stock" type="number" step={posSettings.sellingMode === 'weight' ? '0.001' : '1'} defaultValue={modal.product?.stock || 0} /></label><label>SKU<input name="sku" defaultValue={modal.product?.sku || ''} /></label><label>Barcode<input name="barcode" defaultValue={modal.product?.barcode || ''} /></label></div><div className="form-actions">{modal.product && <button type="button" className="danger-btn" onClick={() => deleteProduct(modal.product.id)}>Deactivate</button>}<button type="button" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="primary">Save changes</button></div></form></>}
       {modal.type === 'stock-adjustment' && <><small>INVENTORY</small><h2>Adjust stock</h2><form onSubmit={saveStockAdjustment}><div className="form-grid"><label>Product<select name="productId" required defaultValue=""><option value="" disabled>Select product</option>{products.map(product => <option key={product.id} value={product.id}>{product.name} ({product.stock} in stock)</option>)}</select></label><label>Adjustment quantity<input name="adjustment" type="number" step={posSettings.sellingMode === 'weight' ? '0.001' : '1'} placeholder="Use a negative number to remove stock" required /></label><label>Reason<input name="reason" placeholder="Delivery, correction, return…" required /></label></div><div className="form-actions"><button type="button" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="primary">Save adjustment</button></div></form></>}
-      {modal.type === 'customer' && <><small>CUSTOMERS</small><h2>Select customer</h2><div className="customer-list">{['Walk-in customer','Amina Hassan','Peter Kamau','Grace Njeri'].map(name => <button key={name} onClick={() => { setCustomer(name); setModal(null) }}><span>♙</span><div><strong>{name}</strong><small>{name === 'Walk-in customer' ? 'No customer details' : 'Purchase history available'}</small></div><b>›</b></button>)}</div></>}
+      {modal.type === 'customer' && <><small>CUSTOMERS</small><h2>Select customer</h2><div className="customer-list"><button onClick={() => { setCustomer('Walk-in customer'); setModal(null) }}><span>♙</span><div><strong>Walk-in customer</strong><small>No customer details</small></div><b>›</b></button>{customers.map(profile => <button key={profile.id} onClick={() => { setCustomer(profile.name); setModal(null) }}><span>♙</span><div><strong>{profile.name}</strong><small>{profile.phone || 'No phone'} · {profile.tier || 'Retail'}</small></div><b>›</b></button>)}</div><button type="button" className="primary" onClick={() => setModal({ type: 'customer-profile' })}>＋ Add customer</button></>}
+      {modal.type === 'customer-profile' && <><small>CUSTOMER PROFILE</small><h2>{modal.customer ? 'Edit customer' : 'New customer'}</h2><form onSubmit={saveCustomerProfile}><div className="form-grid"><label>Customer name<input name="name" defaultValue={modal.customer?.name || ''} required /></label><label>Phone<input name="phone" inputMode="tel" defaultValue={modal.customer?.phone || ''} /></label><label>Email<input name="email" type="email" defaultValue={modal.customer?.email || ''} /></label><label>Tier<select name="tier" defaultValue={modal.customer?.tier || 'Retail'}>{['Retail','Silver','Gold','VIP','Wholesale'].map(tier => <option key={tier}>{tier}</option>)}</select></label><label>Credit limit (KSh)<input name="creditLimit" type="number" min="0" step="0.01" defaultValue={modal.customer?.credit_limit || 0} /></label><label>Tags<input name="tags" defaultValue={(modal.customer?.tags || []).join(', ')} placeholder="birthday, wholesale, repeat" /></label></div><div className="form-actions"><button type="button" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="primary">Save customer</button></div></form></>}
+      {modal.type === 'shift-open' && <><small>REGISTER SHIFT</small><h2>Open a shift</h2><form onSubmit={openShift}><div className="form-grid"><label>Opening float (KSh)<input name="openingFloat" type="number" min="0" step="0.01" defaultValue="0" required /></label></div><p className="settings-help">Opening cash will be recorded for the active branch and POS station.</p><div className="form-actions"><button type="button" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="primary">Open shift</button></div></form></>}
       {modal.type === 'custom-item' && <><small>AD-HOC SALE</small><h2>Add custom item</h2><form onSubmit={addCustomItem}><div className="form-grid"><label>Item name<input name="name" autoFocus maxLength="120" required /></label><label>Unit price<input name="price" type="number" min="0.01" step="0.01" required /></label><label>Tax rate (%)<input name="taxRate" type="number" min="0" max="100" step="0.1" defaultValue={vatRate} required /></label></div><label className="custom-save-catalog"><input name="saveToCatalog" type="checkbox" /> Save this item to the shared catalog for future sales</label><p className="settings-help">One-time custom items do not change inventory. The selected tax rate is used for this line.</p><div className="form-actions"><button type="button" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="primary">Add to cart</button></div></form></>}
       {modal.type === 'employee' && <><small>EMPLOYEE MANAGEMENT</small><h2>{editingEmployee ? 'Edit employee account' : 'Create employee account'}</h2><form onSubmit={saveEmployee}><div className="form-grid"><label>Employee name<input name="name" defaultValue={editingEmployee?.name || ''} required /></label><label>Email<input name="email" type="email" autoComplete="email" defaultValue={editingEmployee?.email || ''} required /></label><label>Role<select name="role" defaultValue={editingEmployee?.role || 'cashier'}><option value="cashier">Cashier</option><option value="manager">Manager</option></select></label><label>Default branch<select name="branchId" defaultValue={editingEmployee?.branchId || activeWorkspace.branchId} required>{(activeProject?.branches || []).map(branch => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select></label><label>Status<select name="status" defaultValue={editingEmployee?.status || 'Active'}><option>Active</option><option>Inactive</option></select></label><label>{editingEmployee ? 'New temporary password (optional)' : 'Temporary password'}<input name="temporaryPassword" type="password" autoComplete="new-password" minLength="10" pattern="(?=.*[A-Za-z])(?=.*[0-9]).{10,}" title="At least 10 characters with a letter and a number" required={!editingEmployee} /></label></div><p className="settings-help">New accounts and password resets must change this temporary password at first sign-in. Branch is the default location; project roles are enforced by Supabase.</p><div className="form-actions"><button type="button" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="primary" disabled={employeeSaving}>{employeeSaving ? 'Saving…' : editingEmployee ? 'Save changes' : 'Create account'}</button></div></form></>}
       {modal.type === 'workspace' && <><small>WORKSPACE MANAGEMENT</small><h2>{workspaceFormType === 'project' ? 'Create project' : 'Add branch'}</h2><form className="workspace-form" onSubmit={saveWorkspace}><label>{workspaceFormType === 'project' ? 'Project / business name' : 'Branch name'}<input name="name" required placeholder={workspaceFormType === 'project' ? 'e.g. Tajiri Retail' : 'e.g. Westlands'} /></label>{workspaceFormType === 'project' ? <><label>First branch<input name="branchName" defaultValue="Main Branch" required /></label><label>Register station code<input name="stationCode" defaultValue="POS-01" required /></label></> : <><label>Project<select name="projectId" defaultValue={activeWorkspace.projectId} required>{workspaces.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label><label>Register station code<input name="stationCode" placeholder="Auto-generated if blank" /></label></>}<label>Selling mode<select name="sellingMode" defaultValue="retail">{sellingModes.map(mode => <option key={mode.id} value={mode.id}>{mode.label}</option>)}</select></label>{workspaceError && <p className="auth-error">{workspaceError}</p>}<p className="settings-help">Managers only. New branches start with no stock; link shared catalog items and enter that branch’s opening stock before selling.</p><div className="form-actions"><button type="button" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="primary">Create {workspaceFormType === 'project' ? 'project' : 'branch'}</button></div></form></>}

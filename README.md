@@ -43,6 +43,8 @@ The **Finance → Profit & Loss Account** report shows completed sales, cost of 
 
 For an existing Supabase project, apply [`supabase/migrations/20261231_operating_expenses.sql`](./supabase/migrations/20261231_operating_expenses.sql) in the Supabase SQL Editor before using the expense controls. It is applied to the connected production project; apply it to other environments as needed. New projects can use the full [`supabase/schema.sql`](./supabase/schema.sql) instead. Expense access is limited by database policies to project owners and managers. The local PHP/SQLite fallback is only for local testing and does not enforce account roles.
 
+The MVP customer, supplier, return, shift, cash-movement, and audit foundation is in [`supabase/migrations/20270101_mvp_core_features.sql`](./supabase/migrations/20270101_mvp_core_features.sql). Apply it to an existing Supabase project before using the customer profiles, register-shift controls, and sale void/refund actions. It adds RLS and server-side RPCs for project-scoped customer, shift, and return records. Some advanced purchasing, supplier balances, and full exchange item restocking workflows remain future release work.
+
 ## Oracle Cloud VM hosting
 
 The Oracle deployment serves the built frontend through Nginx and Caddy HTTPS. The app talks directly to Supabase for authentication and POS data. The PHP/SQLite API is not included in this image, so it cannot be exposed accidentally.
