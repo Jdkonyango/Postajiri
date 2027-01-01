@@ -210,7 +210,7 @@ Deno.serve(async req => {
   const purpose = body.purpose === 'sale' ? 'sale' : 'subscription'
   const amount = purpose === 'subscription'
     ? 100
-    : Number(body.amount)
+    : Math.round(Number(body.amount))
   const saleId = typeof body.saleId === 'string' ? body.saleId.trim() : ''
   if (!projectId) return response({ message: 'A project is required' }, 400)
   if (!phone) return response({ message: 'Enter a valid Kenyan phone number' }, 400)

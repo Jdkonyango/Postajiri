@@ -2017,7 +2017,8 @@ function App() {
 
     setSavingSale(true)
     try {
-      if (payment === 'M-Pesa' || (payment === 'Split' && splitMethod === 'M-Pesa')) {
+      let mpesaCheckoutId = null
+      if (isSupabaseConfigured() && (payment === 'M-Pesa' || (payment === 'Split' && splitMethod === 'M-Pesa'))) {
         const mpesaAmount = payment === 'M-Pesa' ? total : splitOtherAmount
         const stk = await startMpesaPayment({
           projectId: activeWorkspace.projectId,
@@ -2027,6 +2028,7 @@ function App() {
           saleId: sale.id,
           purpose: 'sale',
         })
+        mpesaCheckoutId = stk.checkoutRequestId
         let paymentRecord = null
         for (let attempt = 0; attempt < 18 && !paymentRecord; attempt += 1) {
           await new Promise(resolve => window.setTimeout(resolve, 2000))
@@ -2043,6 +2045,7 @@ function App() {
         if (!paymentRecord?.mpesa_receipt) {
           throw new Error('M-Pesa payment was not confirmed. The sale was not completed.')
         }
+        sale.mpesa_checkout_id = mpesaCheckoutId
         sale.reference = payment === 'Split'
           ? `${paymentRecord.mpesa_receipt}; Cash ${splitCashAmount.toFixed(2)} + M-Pesa ${splitOtherAmount.toFixed(2)}`
           : paymentRecord.mpesa_receipt

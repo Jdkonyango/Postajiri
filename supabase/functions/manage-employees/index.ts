@@ -30,6 +30,33 @@ const response = (body: Record<string, unknown>, status = 200) =>
 const errorMessage = (error: unknown) =>
   error instanceof Error ? error.message : 'Employee account request failed'
 
+const firstSecret = (...names: string[]) => {
+  for (const name of names) {
+    const value = Deno.env.get(name)?.trim()
+    if (value) return value
+  }
+  return ''
+}
+
+const secretFromJson = (name: string, preferred: 'publishable' | 'secret') => {
+  const raw = Deno.env.get(name)
+  if (!raw) return ''
+  try {
+    const values = JSON.parse(raw) as Record<string, unknown>
+    for (const [key, value] of Object.entries(values)) {
+      if (
+        typeof value === 'string'
+        && (preferred === 'secret'
+          ? key.toLowerCase().includes('secret') || key.toLowerCase().includes('service')
+          : key.toLowerCase().includes('publishable') || key.toLowerCase().includes('anon'))
+      ) return value
+    }
+    return Object.values(values).find((value): value is string => typeof value === 'string') || ''
+  } catch {
+    return ''
+  }
+}
+
 const validateEmployee = (input: EmployeeInput) => {
   const name = typeof input.name === 'string' ? input.name.trim() : ''
   const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : ''
@@ -64,9 +91,11 @@ Deno.serve(async req => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
   if (req.method !== 'POST') return response({ message: 'Method not allowed' }, 405)
 
-  const url = Deno.env.get('SUPABASE_URL')
-  const anonKey = Deno.env.get('SUPABASE_ANON_KEY')
-  const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
+  const url = firstSecret('SUPABASE_URL')
+  const anonKey = secretFromJson('SUPABASE_PUBLISHABLE_KEYS', 'publishable')
+    || firstSecret('SUPABASE_ANON_KEY')
+  const serviceRoleKey = secretFromJson('SUPABASE_SECRET_KEYS', 'secret')
+    || firstSecret('SUPABASE_SERVICE_ROLE_KEY')
   if (!url || !anonKey || !serviceRoleKey) {
     return response({ message: 'Employee account service is not configured' }, 500)
   }
