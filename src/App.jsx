@@ -475,7 +475,7 @@ function App() {
   useEffect(() => {
     if (quizPassed || quizQuestions.length) return undefined
     let active = true
-    fetch(`${import.meta.env.BASE_URL}questions.json`)
+    fetch(`${import.meta.env.BASE_URL}questions.json?v=202701011423`, { cache: 'no-store' })
       .then(response => {
         if (!response.ok) throw new Error(`Could not load onboarding questions (${response.status}).`)
         return response.json()

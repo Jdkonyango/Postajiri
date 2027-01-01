@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'tajiri-pos-'
-const CACHE_NAME = `${CACHE_PREFIX}shell-v4`
+const CACHE_NAME = `${CACHE_PREFIX}shell-v5`
 const BASE_PATH = new URL('./', self.location).pathname
 const APP_SHELL = [BASE_PATH, `${BASE_PATH}manifest.webmanifest`, `${BASE_PATH}questions.json`, `${BASE_PATH}icons/icon-192.png`, `${BASE_PATH}icons/icon-512.png`]
 
@@ -53,6 +53,17 @@ self.addEventListener('fetch', event => {
         }
         return response
       }).catch(() => caches.match(BASE_PATH)),
+    )
+    return
+  }
+
+  if (url.pathname === `${BASE_PATH}questions.json`) {
+    event.respondWith(
+      fetch(request, { cache: 'no-store' }).catch(async () => {
+        const cached = await caches.match(request)
+        if (cached) return cached
+        throw new Error('Onboarding questions are unavailable offline')
+      }),
     )
     return
   }
