@@ -158,6 +158,59 @@ const normalizeKenyanPhone = value => {
   return ''
 }
 
+const fallbackOnboardingQuestions = [
+  {
+    q: 'What should you do before completing a customer’s payment?',
+    options: ['Confirm the items and total', 'Clear the cart without checking', 'Skip the payment method'],
+    answer: 'Confirm the items and total',
+  },
+  {
+    q: 'A customer pays with M-PESA. What should you record?',
+    options: ['The payment method and transaction reference when available', 'Cash only', 'No payment details'],
+    answer: 'The payment method and transaction reference when available',
+  },
+  {
+    q: 'What is the safest response if you enter the wrong register PIN?',
+    options: ['Verify the account password when prompted', 'Keep guessing another user’s PIN', 'Share a coworker’s PIN'],
+    answer: 'Verify the account password when prompted',
+  },
+  {
+    q: 'Where can you check products that need restocking?',
+    options: ['Inventory', 'Help & About', 'Sign-in screen'],
+    answer: 'Inventory',
+  },
+  {
+    q: 'What happens to a sale saved while the device is offline?',
+    options: ['It waits on this device to sync when the connection returns', 'It is immediately confirmed by the server', 'It is sent to another branch automatically'],
+    answer: 'It waits on this device to sync when the connection returns',
+  },
+  {
+    q: 'What should you do if an offline sale is rejected during sync?',
+    options: ['Review it in Orders and retry or resolve it', 'Assume it was accepted', 'Delete the customer account'],
+    answer: 'Review it in Orders and retry or resolve it',
+  },
+  {
+    q: 'Which screen helps you resume a parked customer order?',
+    options: ['Orders', 'Employees', 'Help & About'],
+    answer: 'Orders',
+  },
+  {
+    q: 'Who should record or approve a store operating expense?',
+    options: ['An owner or manager with permission', 'Any customer', 'A cashier using another person’s account'],
+    answer: 'An owner or manager with permission',
+  },
+  {
+    q: 'What should you do before applying a discount?',
+    options: ['Follow your store’s approval rules', 'Use the maximum discount on every sale', 'Change the product cost'],
+    answer: 'Follow your store’s approval rules',
+  },
+  {
+    q: 'Where can you review completed sales and business reports?',
+    options: ['Dashboard or Reports', 'Browser downloads only', 'The install screen'],
+    answer: 'Dashboard or Reports',
+  },
+]
+
 const RegisterRedirectNotice = ({ registerLabel, message, timedOut, onRetry }) => (
   <div className="register-redirect" role="status" aria-live="polite">
     <span className={`register-redirect-spinner${timedOut ? ' timed-out' : ''}`} aria-hidden="true" />
@@ -482,7 +535,7 @@ function App() {
       })
       .then(questions => {
         const valid = Array.isArray(questions)
-          && questions.length === 2
+          && questions.length >= 10
           && questions.every(question => (
             typeof question?.q === 'string'
             && question.q.trim()
@@ -492,11 +545,10 @@ function App() {
             && typeof question.answer === 'string'
             && question.options.includes(question.answer)
           ))
-        if (!valid || questions.length !== 2) throw new Error('The onboarding quiz must contain exactly two valid questions.')
-        if (active) setQuizQuestions(questions)
+        if (active) setQuizQuestions(valid ? questions : fallbackOnboardingQuestions)
       })
-      .catch(error => {
-        if (active) setQuizError(error instanceof Error ? error.message : 'Could not load onboarding questions.')
+      .catch(() => {
+        if (active) setQuizQuestions(fallbackOnboardingQuestions)
       })
       .finally(() => {
         if (active) setQuizLoading(false)
